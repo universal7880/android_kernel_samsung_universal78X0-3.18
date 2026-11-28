@@ -38,7 +38,7 @@ static DEFINE_SPINLOCK(prog_idr_lock);
 static DEFINE_IDR(map_idr);
 static DEFINE_SPINLOCK(map_idr_lock);
 
-int sysctl_unprivileged_bpf_disabled __read_mostly = 1;
+int sysctl_unprivileged_bpf_disabled __read_mostly = 2;
 
 static LIST_HEAD(bpf_map_types);
 
@@ -420,6 +420,19 @@ static int map_create(union bpf_attr *attr)
 	f_flags = bpf_get_file_flag(attr->map_flags);
 	if (f_flags < 0)
 		return f_flags;
+
+	/* Keep privileged map types gated when basic map creation is enabled. */
+	switch (attr->map_type) {
+	case BPF_MAP_TYPE_HASH:
+	case BPF_MAP_TYPE_PERCPU_HASH:
+	case BPF_MAP_TYPE_ARRAY:
+	case BPF_MAP_TYPE_PERCPU_ARRAY:
+		break;
+	default:
+		if (!capable(CAP_SYS_ADMIN))
+			return -EPERM;
+		break;
+	}
 
 	/* find map type and init map: hashtable vs rbtree vs bloom vs ... */
 	map = find_and_alloc_map(attr);
@@ -1877,8 +1890,9 @@ SYSCALL_DEFINE3(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, siz
 	int err;
 
 	/* Existing objects remain subject to fd, bpffs and LSM permissions. */
-	if ((cmd == BPF_MAP_CREATE || cmd == BPF_PROG_LOAD) &&
-	    sysctl_unprivileged_bpf_disabled && !capable(CAP_SYS_ADMIN))
+	if ((cmd == BPF_PROG_LOAD ||
+	     (cmd == BPF_MAP_CREATE && READ_ONCE(sysctl_unprivileged_bpf_disabled))) &&
+	    !capable(CAP_SYS_ADMIN))
 		return -EPERM;
 
 	if (!access_ok(VERIFY_READ, uattr, 1))
