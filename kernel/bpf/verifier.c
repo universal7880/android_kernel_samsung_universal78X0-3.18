@@ -2320,6 +2320,22 @@ static int adjust_scalar_min_max_vals(struct bpf_verifier_env *env,
 		/* We may learn something more from the var_off */
 		__update_reg_bounds(dst_reg);
 		break;
+	case BPF_ARSH:
+		if (insn_bitness != 64 || umax_val >= insn_bitness) {
+			mark_reg_unknown(regs, insn->dst_reg);
+			break;
+		}
+
+		/* The source is a known shift count. Rebuild unsigned bounds
+		 * from the shifted bits and signed range.
+		 */
+		dst_reg->smin_value >>= umin_val;
+		dst_reg->smax_value >>= umin_val;
+		dst_reg->var_off = tnum_arshift(dst_reg->var_off, umin_val);
+		dst_reg->umin_value = 0;
+		dst_reg->umax_value = U64_MAX;
+		__update_reg_bounds(dst_reg);
+		break;
 	default:
 		mark_reg_unknown(regs, insn->dst_reg);
 		break;
