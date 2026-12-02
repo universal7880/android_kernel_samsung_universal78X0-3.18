@@ -29,6 +29,8 @@ struct bpf_map_ops {
 				 struct poll_table_struct *wait);
 	int (*map_mmap)(struct bpf_map *map, struct vm_area_struct *vma);
 	int (*map_get_next_key)(struct bpf_map *map, void *key, void *next_key);
+	int (*map_lookup_batch)(struct bpf_map *map, const union bpf_attr *attr,
+				union bpf_attr __user *uattr, bool delete);
 
 	/* funcs callable from userspace and from eBPF programs */
 	void *(*map_lookup_elem)(struct bpf_map *map, void *key);
