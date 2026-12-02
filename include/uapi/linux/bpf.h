@@ -592,6 +592,7 @@ enum bpf_func_id {
 
 	/* Grow the MAC header area; flags must be zero. */
 	BPF_FUNC_skb_change_head = 43,
+	BPF_FUNC_probe_read_str = 45,
 
 
 	/**

@@ -87,6 +87,49 @@ static const struct bpf_func_proto bpf_probe_read_proto = {
 	.arg3_type	= ARG_ANYTHING,
 };
 
+BPF_CALL_3(bpf_probe_read_str, char *, dst, u32, size,
+	   const char *, unsafe_ptr)
+{
+	mm_segment_t old_fs = get_fs();
+	u32 copied = 0;
+	char c;
+	int ret = 0;
+
+	if (!size)
+		return 0;
+
+	set_fs(KERNEL_DS);
+	pagefault_disable();
+	while (copied < size) {
+		ret = __get_user(c, (const char __user __force *)(unsafe_ptr + copied));
+		if (ret)
+			break;
+		dst[copied++] = c;
+		if (!c)
+			break;
+	}
+	pagefault_enable();
+	set_fs(old_fs);
+
+	if (unlikely(ret)) {
+		memset(dst, 0, size);
+		return -EFAULT;
+	}
+
+	dst[copied - 1] = '\0';
+	memset(dst + copied, 0, size - copied);
+	return copied;
+}
+
+static const struct bpf_func_proto bpf_probe_read_str_proto = {
+	.func		= bpf_probe_read_str,
+	.gpl_only	= true,
+	.ret_type	= RET_INTEGER,
+	.arg1_type	= ARG_PTR_TO_UNINIT_MEM,
+	.arg2_type	= ARG_CONST_SIZE_OR_ZERO,
+	.arg3_type	= ARG_ANYTHING,
+};
+
 /*
  * limited trace_printk()
  * only %d %u %x %ld %lu %lx %lld %llu %llx %p conversion specifiers allowed
@@ -320,6 +363,8 @@ static const struct bpf_func_proto *tracing_func_proto(enum bpf_func_id func_id,
 		return &bpf_ringbuf_query_proto;
 	case BPF_FUNC_probe_read:
 		return &bpf_probe_read_proto;
+	case BPF_FUNC_probe_read_str:
+		return &bpf_probe_read_str_proto;
 	case BPF_FUNC_ktime_get_ns:
 		return &bpf_ktime_get_ns_proto;
 	case BPF_FUNC_tail_call:
