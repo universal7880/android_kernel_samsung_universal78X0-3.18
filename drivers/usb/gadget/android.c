@@ -36,8 +36,12 @@
 #include "gadget_chips.h"
 
 #include "../function/f_fs.c"
+#if IS_REACHABLE(CONFIG_SND_PCM)
 #include "../function/f_audio_source.c"
+#endif
+#if IS_REACHABLE(CONFIG_SND_RAWMIDI)
 #include "../function/f_midi.c"
+#endif
 #include "../function/f_mass_storage.c"
 #include "../function/f_adb.c"
 #ifdef CONFIG_USB_ANDROID_SAMSUNG_MTP
@@ -67,11 +71,13 @@ static int composite_string_index;
 /* Default vendor and product IDs, overridden by userspace */
 #define VENDOR_ID		0x18D1
 #define PRODUCT_ID		0x0001
+#if IS_REACHABLE(CONFIG_SND_RAWMIDI)
 /* f_midi configuration */
 #define MIDI_INPUT_PORTS    1
 #define MIDI_OUTPUT_PORTS   1
 #define MIDI_BUFFER_SIZE    256
 #define MIDI_QUEUE_LENGTH   32
+#endif
 
 #ifdef CONFIG_USB_ANDROID_SAMSUNG_COMPOSITE
 /* DM_PORT NUM : /dev/ttyGS* port number */
@@ -1359,6 +1365,7 @@ static struct android_usb_function dm_function = {
 
 #endif
 
+#if IS_REACHABLE(CONFIG_SND_PCM)
 static int audio_source_function_init(struct android_usb_function *f,
 			struct usb_composite_dev *cdev)
 {
@@ -1422,6 +1429,9 @@ static struct android_usb_function audio_source_function = {
 };
 
 
+#endif
+
+#if IS_REACHABLE(CONFIG_SND_RAWMIDI)
 static int midi_function_init(struct android_usb_function *f,
 					struct usb_composite_dev *cdev)
 {
@@ -1478,6 +1488,8 @@ static struct android_usb_function midi_function = {
 };
 
 
+#endif
+
 static struct android_usb_function *supported_functions[] = {
 	&ffs_function,
 	&adb_function,
@@ -1490,12 +1502,16 @@ static struct android_usb_function *supported_functions[] = {
 #endif
 	&mass_storage_function,
 	&accessory_function,
+#if IS_REACHABLE(CONFIG_SND_PCM)
 	&audio_source_function,
+#endif
 #ifdef CONFIG_USB_ANDROID_SAMSUNG_COMPOSITE
 	&dm_function,
 	&conn_gadget_function,
 #endif
+#if IS_REACHABLE(CONFIG_SND_RAWMIDI)
 	&midi_function,
+#endif
 #ifdef CONFIG_USB_ANDROID_SAMSUNG_CCR_PROTOCOL
 	&ccr_function,
 #endif		

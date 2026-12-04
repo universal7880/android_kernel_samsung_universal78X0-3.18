@@ -4,6 +4,7 @@
 # CONFIG_VIDEO_EXYNOS_FIMC_IS2 is not set
 # CONFIG_VIDEO_EXYNOS_MFC is not set
 # CONFIG_VIDEO_EXYNOS_SMFC is not set
+# CONFIG_LEDS_KTD2692 is not set
 # CONFIG_BT is not set
 # CONFIG_MALI_MIDGARD is not set
 # CONFIG_GPU_THERMAL is not set
