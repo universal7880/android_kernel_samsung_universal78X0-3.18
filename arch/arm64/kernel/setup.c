@@ -46,6 +46,10 @@
 #ifdef CONFIG_EXYNOS7880_BOARD_DTBS
 #include <linux/libfdt.h>
 #endif
+#ifdef CONFIG_EXYNOS7880_BOARD_DTBS_XZ
+#include <linux/xz.h>
+extern unsigned char exynos7880_dtb_buffer[], exynos7880_dtb_buffer_end[];
+#endif
 
 #include <asm/fixmap.h>
 #include <asm/cpu.h>
@@ -291,9 +295,26 @@ static void *__init prepare_board_fdt(void *fdt)
 #ifdef CONFIG_EXYNOS7880_BOARD_DTBS
 	{
 		const void *bootstrap, *selected;
+		const void *catalogue = __dtb_start;
+		unsigned long size = __dtb_end - __dtb_start;
 
-		ret = exynos7880_dt_select(__dtb_start,
-					   __dtb_end - __dtb_start,
+#ifdef CONFIG_EXYNOS7880_BOARD_DTBS_XZ
+		struct xz_buf buf = {
+			.in = catalogue,
+			.in_size = size,
+			.out = exynos7880_dtb_buffer,
+			.out_size = exynos7880_dtb_buffer_end - exynos7880_dtb_buffer,
+		};
+
+		if (xz_dec_run_early(&buf) != XZ_STREAM_END ||
+		    buf.in_pos != buf.in_size || buf.out_pos != buf.out_size) {
+			pr_err("exynos7880: invalid compressed board DT catalogue\n");
+			return NULL;
+		}
+		catalogue = buf.out;
+		size = buf.out_pos;
+#endif
+		ret = exynos7880_dt_select(catalogue, size,
 					   &board, &bootstrap, &selected);
 		if (!ret)
 			ret = exynos7880_dt_compose(fdt,

@@ -1105,6 +1105,17 @@ XZ_EXTERN enum xz_ret xz_dec_lzma2_run(struct xz_dec_lzma2 *s,
 	return XZ_OK;
 }
 
+#ifdef CONFIG_EXYNOS7880_BOARD_DTBS_XZ
+/* In single-call mode the output buffer serves as the LZMA2 dictionary. */
+struct xz_dec_lzma2 *__init xz_dec_lzma2_early(void)
+{
+	static struct xz_dec_lzma2 state;
+
+	state.dict.mode = XZ_SINGLE;
+	return &state;
+}
+#endif
+
 XZ_EXTERN struct xz_dec_lzma2 *xz_dec_lzma2_create(enum xz_mode mode,
 						   uint32_t dict_max)
 {

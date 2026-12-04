@@ -74,6 +74,14 @@ config EXYNOS7880_BOARD_DTBS
 	  are rejected. Build only the shared bootstrap for the bootloader
 	  DTBH image; keep the complete regional trees in the kernel.
 
+config EXYNOS7880_BOARD_DTBS_XZ
+	bool "Compress the built-in Exynos7880 board catalogue"
+	depends on EXYNOS7880_BOARD_DTBS
+	select XZ_DEC
+	help
+	  Compress the embedded board trees to reduce the on-disk Image size.
+	  The firmware still receives the uncompressed bootstrap device tree.
+
 config EXYNOS_PM_DVS
 	bool "Exynos suspend voltage control"
 	depends on SOC_EXYNOS7880 && REGULATOR

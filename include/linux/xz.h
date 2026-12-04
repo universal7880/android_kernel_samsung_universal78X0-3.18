@@ -247,6 +247,10 @@ XZ_EXTERN void xz_dec_end(struct xz_dec *s);
 #	endif
 #endif
 
+#ifdef CONFIG_EXYNOS7880_BOARD_DTBS_XZ
+enum xz_ret xz_dec_run_early(struct xz_buf *buf);
+#endif
+
 #if XZ_INTERNAL_CRC32
 /*
  * This must be called before any other xz_* function to initialize

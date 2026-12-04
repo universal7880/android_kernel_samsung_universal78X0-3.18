@@ -498,7 +498,7 @@ static enum xz_ret dec_block_header(struct xz_dec *s)
 	/* If there are two filters, the first one must be a BCJ filter. */
 	s->bcj_active = s->temp.buf[1] & 0x01;
 	if (s->bcj_active) {
-		if (s->temp.size - s->temp.pos < 2)
+		if (!s->bcj || s->temp.size - s->temp.pos < 2)
 			return XZ_OPTIONS_ERROR;
 
 		ret = xz_dec_bcj_reset(s->bcj, s->temp.buf[s->temp.pos++]);
@@ -766,6 +766,19 @@ XZ_EXTERN enum xz_ret xz_dec_run(struct xz_dec *s, struct xz_buf *b)
 
 	return ret;
 }
+
+#ifdef CONFIG_EXYNOS7880_BOARD_DTBS_XZ
+/* The board catalogue is decoded before slab allocation is available. */
+enum xz_ret __init xz_dec_run_early(struct xz_buf *buf)
+{
+	static struct xz_dec state;
+
+	state.mode = XZ_SINGLE;
+	state.lzma2 = xz_dec_lzma2_early();
+	xz_dec_reset(&state);
+	return xz_dec_run(&state, buf);
+}
+#endif
 
 XZ_EXTERN struct xz_dec *xz_dec_init(enum xz_mode mode, uint32_t dict_max)
 {
