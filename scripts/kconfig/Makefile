@@ -104,7 +104,7 @@ endif
 %_defconfig: $(obj)/conf
 	$(Q)$< --defconfig=arch/$(SRCARCH)/configs/$@ $(Kconfig)
 
-configfiles=$(wildcard $(srctree)/kernel/configs/$(1).config $(srctree)/arch/$(SRCARCH)/configs/$(1).config)
+configfiles=$(wildcard $(srctree)/kernel/configs/$(1) $(srctree)/arch/$(SRCARCH)/configs/$(1))
 
 define mergeconfig
 $(if $(wildcard $(objtree)/.config),, $(error You need an existing .config for this target))
@@ -113,13 +113,19 @@ $(Q)$(CONFIG_SHELL) $(srctree)/scripts/kconfig/merge_config.sh -m -O $(objtree) 
 +$(Q)yes "" | $(MAKE) -f $(srctree)/Makefile oldconfig
 endef
 
+ifeq ($(SRCARCH),arm64)
+PHONY += twrp-universal7880_defconfig
+twrp-universal7880_defconfig: lineage-universal7880_defconfig
+	$(call mergeconfig,twrp-universal7880_defconfig)
+endif
+
 PHONY += kvmconfig
 kvmconfig:
-	$(call mergeconfig,kvm_guest)
+	$(call mergeconfig,kvm_guest.config)
 
 PHONY += tinyconfig
 tinyconfig: allnoconfig
-	$(call mergeconfig,tiny)
+	$(call mergeconfig,tiny.config)
 
 # Help text used by make help
 help:

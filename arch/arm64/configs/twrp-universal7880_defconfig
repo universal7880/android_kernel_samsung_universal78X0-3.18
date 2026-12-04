@@ -1,0 +1,17 @@
+# Recovery kernel size reductions
+# CONFIG_KALLSYMS_ALL is not set
+# CONFIG_SOUND is not set
+# CONFIG_VIDEO_EXYNOS_FIMC_IS2 is not set
+# CONFIG_VIDEO_EXYNOS_MFC is not set
+# CONFIG_VIDEO_EXYNOS_SMFC is not set
+# CONFIG_BT is not set
+# CONFIG_MALI_MIDGARD is not set
+# CONFIG_GPU_THERMAL is not set
+# CONFIG_MALI_SEC_JOB_STATUS_CHECK is not set
+# CONFIG_GNSS_SHMEM_IF is not set
+# CONFIG_SENSORS_SSP is not set
+# CONFIG_SENSORS_SSP_STM32 is not set
+# CONFIG_PPP is not set
+# CONFIG_PPPOLAC is not set
+# CONFIG_PPPOPNS is not set
+# CONFIG_USB_NET_DRIVERS is not set
