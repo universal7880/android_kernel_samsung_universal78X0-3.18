@@ -93,6 +93,7 @@
 #include <linux/semaphore.h>
 #include <linux/ctype.h>
 #include <linux/compat.h>
+#include <linux/string.h>
 #ifdef MSM_PLATFORM
 #ifdef CONFIG_CNSS
 #include <soc/qcom/subsystem_restart.h>
@@ -14843,6 +14844,32 @@ static int fwpath_changed_handler(const char *kmessage,
 	return ret;
 }
 
+static int driver_state_set(const char *state, struct kernel_param *param)
+{
+	int ret;
+
+	if (sysfs_streq(state, "on"))
+		return fwpath_changed_handler("sta", param);
+
+	if (!sysfs_streq(state, "off"))
+		return -EINVAL;
+
+	if (!vos_is_load_unload_ready(__func__))
+		return -EBUSY;
+
+	vos_load_unload_protect(__func__);
+	ret = kickstart_driver(false, false);
+	vos_load_unload_unprotect(__func__);
+
+	return ret;
+}
+
+static int driver_state_get(char *buf, const struct kernel_param *param)
+{
+	return scnprintf(buf, PAGE_SIZE, "%s",
+			 READ_ONCE(wlan_hdd_inited) ? "on" : "off");
+}
+
 #if ! defined(QCA_WIFI_FTM)
 /**---------------------------------------------------------------------------
 
@@ -16627,6 +16654,13 @@ module_param_call(con_mode, con_mode_handler, param_get_int, &con_mode,
 
 module_param_call(fwpath, fwpath_changed_handler, param_get_string, &fwpath,
                     S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+
+#ifndef MODULE
+/* Use the same firmware mode storage as the legacy fwpath parameter. */
+module_param_call(driver_state, driver_state_set, driver_state_get, &fwpath,
+		  S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+MODULE_PARM_DESC(driver_state, "Start or stop the built-in WLAN driver");
+#endif
 
 module_param(enable_dfs_chan_scan, int,
              S_IRUSR | S_IRGRP | S_IROTH);
