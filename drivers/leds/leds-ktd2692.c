@@ -15,6 +15,8 @@
 #include <linux/platform_device.h>
 #include <linux/slab.h>
 #include <linux/gpio.h>
+#include <linux/leds.h>
+#include <linux/workqueue.h>
 //#include <plat/gpio-cfg.h>
 #include <linux/leds/leds-ktd2692.h>
 #ifdef CONFIG_OF
@@ -23,7 +25,9 @@
 #endif
 
 #define DEBUG
+#ifdef CONFIG_VIDEO_EXYNOS_FIMC_IS2
 extern struct class *camera_class; /*sys/class/camera*/
+#endif
 #if 0
 #if defined(KTD2692_USE_FOR_FRONT)
 extern struct device *flash_dev;
@@ -349,10 +353,35 @@ ssize_t ktd2692_flash_show(struct device *dev,
 	return sprintf(buf, "%d\n", global_ktd2692data->sysfs_input_data);
 }
 
+#ifdef CONFIG_VIDEO_EXYNOS_FIMC_IS2
 static DEVICE_ATTR(rear_flash, S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH,
 	ktd2692_flash_show, ktd2692_flash_store);
 static DEVICE_ATTR(rear_torch_flash, S_IRUSR|S_IWUSR|S_IRGRP|S_IWGRP|S_IROTH,
 	ktd2692_flash_show, ktd2692_flash_store);
+
+#else
+static void ktd2692_torch_work(struct work_struct *work);
+static DECLARE_WORK(ktd2692_torch, ktd2692_torch_work);
+
+static void ktd2692_torch_set(struct led_classdev *led,
+			     enum led_brightness brightness)
+{
+	schedule_work(&ktd2692_torch);
+}
+
+static struct led_classdev ktd2692_torch_led = {
+	.name = "flashlight",
+	.max_brightness = 1,
+	.brightness_set = ktd2692_torch_set,
+};
+
+static void ktd2692_torch_work(struct work_struct *work)
+{
+	const char *value = READ_ONCE(ktd2692_torch_led.brightness) ? "1" : "0";
+
+	ktd2692_flash_store(global_dev, NULL, value, 1);
+}
+#endif
 
 static int ktd2692_parse_dt(struct device *dev,
                                 struct ktd2692_platform_data *pdata)
@@ -463,6 +492,8 @@ static int ktd2692_probe(struct platform_device *pdev)
 	LED_ERROR("KTD2692_LED Probe\n");
 	
 	global_ktd2692data->is_torch_enable = false;
+	spin_lock_init(&pdata->int_lock);
+#ifdef CONFIG_VIDEO_EXYNOS_FIMC_IS2
 	ktd2692_flash_dev = device_create(camera_class, NULL, 0, NULL, "flash");
 
 #if defined(KTD2692_USE_FOR_FRONT)
@@ -494,12 +525,14 @@ static int ktd2692_probe(struct platform_device *pdev)
 	}
 #endif
 
-	spin_lock_init(&pdata->int_lock);
-
 	return 0;
+#else
+	return led_classdev_register(NULL, &ktd2692_torch_led);
+#endif
 }
 static int ktd2692_remove(struct platform_device *pdev)
 {
+#ifdef CONFIG_VIDEO_EXYNOS_FIMC_IS2
 #if defined(KTD2692_USE_FOR_FRONT)
 	device_remove_file(ktd2692_flash_dev, &dev_attr_front_flash);
 	device_remove_file(ktd2692_flash_dev, &dev_attr_front_torch_flash);
@@ -509,6 +542,11 @@ static int ktd2692_remove(struct platform_device *pdev)
 #endif	
 	device_destroy(camera_class, 0);
 	class_destroy(camera_class);
+#else
+	led_classdev_unregister(&ktd2692_torch_led);
+	cancel_work_sync(&ktd2692_torch);
+	ktd2692_flash_store(&pdev->dev, NULL, "0", 1);
+#endif
 
 	return 0;
 }
