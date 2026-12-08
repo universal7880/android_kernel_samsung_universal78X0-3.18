@@ -845,7 +845,16 @@ struct ol_txrx_ocb_chan_info {
 	uint16_t disable_rx_stats_hdr:1;
 };
 
+enum ol_ll_rx_stats_source {
+    OL_LL_RX_UNSET,
+    OL_LL_RX_FIRMWARE,
+    OL_LL_RX_HOST,
+};
+
 struct ol_txrx_vdev_t {
+    adf_os_atomic_t ll_rx_mpdu[4];
+    enum ol_ll_rx_stats_source ll_rx_source;
+
 	/* pdev - the physical device that is the parent of this virtual device */
 	struct ol_txrx_pdev_t *pdev;
 

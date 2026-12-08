@@ -200,6 +200,27 @@ OL_RX_MPDU_RSSI_UPDATE(
 #define OL_RX_MPDU_RSSI_UPDATE(peer, rx_mpdu_desc) /* no-op */
 #endif /* QCA_SUPPORT_PEER_DATA_RX_RSSI */
 
+/* WMM AC order: VO, VI, BE, BK. */
+static void ol_rx_count_mpdu(struct ol_txrx_vdev_t *vdev,
+                            htt_pdev_handle htt_pdev,
+                            unsigned int tid, void *desc)
+{
+    static const unsigned char tid_to_ac[] = {
+        2, 3, 3, 2, 1, 1, 0, 0
+    };
+    unsigned int ac;
+
+    if (!vdev || vdev->opmode != wlan_op_mode_sta || !desc)
+        return;
+
+    if (!htt_rx_msdu_has_wlan_mcast_flag(htt_pdev, desc) ||
+        htt_rx_msdu_is_wlan_mcast(htt_pdev, desc))
+        return;
+
+    ac = tid < 8 ? tid_to_ac[tid] : 2;
+    adf_os_atomic_inc(&vdev->ll_rx_mpdu[ac]);
+}
+
 void
 ol_rx_indication_handler(
     ol_txrx_pdev_handle pdev,
@@ -433,6 +454,8 @@ ol_rx_indication_handler(
                          */
                         rx_ind_release = A_FALSE;
                     } else {
+                        ol_rx_count_mpdu(vdev, htt_pdev, tid,
+                                         rx_mpdu_desc);
                         ol_rx_reorder_store(
                             pdev, peer, tid, reorder_idx, head_msdu, tail_msdu);
                         if (peer->tids_rx_reorder[tid].win_sz_mask == 0) {
@@ -1209,6 +1232,14 @@ ol_rx_in_order_indication_handler(
             htt_rx_desc_frame_free(htt_pdev, msdu);
         }
         return;
+    }
+
+    {
+        adf_nbuf_t msdu;
+
+        for (msdu = head_msdu; msdu; msdu = adf_nbuf_next(msdu))
+            ol_rx_count_mpdu(vdev, htt_pdev, tid,
+                htt_rx_msdu_desc_retrieve(htt_pdev, msdu));
     }
 
     peer->rx_opt_proc(vdev, peer, tid, head_msdu);

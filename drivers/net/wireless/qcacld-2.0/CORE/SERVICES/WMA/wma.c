@@ -4132,6 +4132,19 @@ static int wma_passpoint_match_event_handler(void *handle,
 #endif
 
 #ifdef WLAN_FEATURE_LINK_LAYER_STATS
+static void wma_reset_host_rx_stats(struct ol_txrx_vdev_t *vdev)
+{
+    int ac;
+
+    if (!vdev)
+        return;
+
+    for (ac = 0; ac < WIFI_AC_MAX; ac++)
+        adf_os_atomic_set(&vdev->ll_rx_mpdu[ac], 0);
+
+    vdev->ll_rx_source = OL_LL_RX_UNSET;
+}
+
 static int wma_unified_link_iface_stats_event_handler(void *handle,
 			u_int8_t *cmd_param_info, u_int32_t len)
 {
@@ -4282,6 +4295,47 @@ static int wma_unified_link_iface_stats_event_handler(void *handle,
 	 * vdev_id/ifacId in link_stats_results will be
 	 * used to retrieve the correct HDD context
 	 */
+    /*
+     * Use host MPDU counters when firmware provides no RX counters.
+     * Keep the selected source until statistics are reset.
+     */
+    if (fixed_param->vdev_id < wma_handle->max_bssid &&
+        link_stats->num_ac == WIFI_AC_MAX) {
+        struct ol_txrx_vdev_t *vdev =
+            wma_handle->interfaces[fixed_param->vdev_id].handle;
+        tSirWifiIfaceStat *iface = (tSirWifiIfaceStat *)results;
+        bool fw_rx = false, host_rx = false;
+        unsigned int ac;
+
+        if (vdev && vdev->opmode == wlan_op_mode_sta) {
+            for (ac = 0; ac < WIFI_AC_MAX; ac++) {
+                u32 rx = iface->AccessclassStats[ac].rxMpdu;
+
+                if (rx && rx != WMI_STATS_VALUE_INVALID)
+                    fw_rx = true;
+                if (adf_os_atomic_read(&vdev->ll_rx_mpdu[ac]))
+                    host_rx = true;
+            }
+
+            if (vdev->ll_rx_source == OL_LL_RX_UNSET) {
+                if (fw_rx)
+                    vdev->ll_rx_source = OL_LL_RX_FIRMWARE;
+                else if (host_rx)
+                    vdev->ll_rx_source = OL_LL_RX_HOST;
+            }
+
+            if (vdev->ll_rx_source == OL_LL_RX_HOST) {
+                for (ac = 0; ac < WIFI_AC_MAX; ac++) {
+                    unsigned int id = iface->AccessclassStats[ac].ac;
+
+                    if (id < WIFI_AC_MAX)
+                        iface->AccessclassStats[ac].rxMpdu =
+                            adf_os_atomic_read(&vdev->ll_rx_mpdu[id]);
+                }
+            }
+        }
+    }
+
 	pMac->sme.pLinkLayerStatsIndCallback(pMac->hHdd,
 		WDA_LINK_LAYER_STATS_RESULTS_RSP,
 		link_stats_results);
@@ -25186,6 +25240,12 @@ static VOS_STATUS wma_process_ll_stats_clearReq
 		return VOS_STATUS_E_FAILURE;
 	}
 
+    if (clearReq->staId < wma->max_bssid &&
+        (clearReq->statsClearReqMask &
+         (WIFI_STATS_IFACE | WIFI_STATS_IFACE_AC)))
+        wma_reset_host_rx_stats(
+            wma->interfaces[clearReq->staId].handle);
+
 	WMA_LOGD("Clear Link Layer Stats request sent successfully");
 	return VOS_STATUS_SUCCESS;
 }
@@ -25237,6 +25297,13 @@ static VOS_STATUS wma_process_ll_stats_setReq
 		wmi_buf_free(buf);
 		return VOS_STATUS_E_FAILURE;
 	}
+
+    {
+        int i;
+
+        for (i = 0; i < wma->max_bssid; i++)
+            wma_reset_host_rx_stats(wma->interfaces[i].handle);
+    }
 
 	WMA_LOGD("Set Link Layer Stats request sent successfully");
 	return VOS_STATUS_SUCCESS;

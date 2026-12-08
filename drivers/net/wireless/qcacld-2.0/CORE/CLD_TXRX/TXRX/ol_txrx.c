@@ -1068,6 +1068,15 @@ ol_txrx_vdev_attach(
     vdev->pdev = pdev;
     vdev->vdev_id = vdev_id;
     vdev->opmode = op_mode;
+    {
+        int ac;
+
+        for (ac = 0; ac < 4; ac++) {
+            adf_os_atomic_init(&vdev->ll_rx_mpdu[ac]);
+            adf_os_atomic_set(&vdev->ll_rx_mpdu[ac], 0);
+        }
+        vdev->ll_rx_source = OL_LL_RX_UNSET;
+    }
 
     vdev->osif_rx =     NULL;
 
