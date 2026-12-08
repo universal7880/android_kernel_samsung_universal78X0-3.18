@@ -4296,6 +4296,34 @@ static int wma_unified_link_iface_stats_event_handler(void *handle,
 	 * used to retrieve the correct HDD context
 	 */
     /*
+     * Legacy WLAN firmware reports ACs in BE, BK, VI, VO order.
+     * Normalize IDs and array positions to the Wi-Fi HAL ABI.
+     */
+    if (link_stats->num_ac == WIFI_AC_MAX) {
+        static const u8 fw_to_wifi_ac[WIFI_AC_MAX] = {
+            WIFI_AC_BE, WIFI_AC_BK, WIFI_AC_VI, WIFI_AC_VO
+        };
+        tSirWifiIfaceStat *iface = (tSirWifiIfaceStat *)results;
+        tSirWifiWmmAcStat sorted[WIFI_AC_MAX];
+        unsigned int i, id, seen = 0;
+
+        for (i = 0; i < WIFI_AC_MAX; i++) {
+            id = iface->AccessclassStats[i].ac;
+            if (id >= WIFI_AC_MAX || (seen & BIT(id)))
+                break;
+
+            seen |= BIT(id);
+            id = fw_to_wifi_ac[id];
+            sorted[id] = iface->AccessclassStats[i];
+            sorted[id].ac = id;
+        }
+
+        if (i == WIFI_AC_MAX)
+            vos_mem_copy(iface->AccessclassStats, sorted,
+                         sizeof(sorted));
+    }
+
+    /*
      * Use host MPDU counters when firmware provides no RX counters.
      * Keep the selected source until statistics are reset.
      */
