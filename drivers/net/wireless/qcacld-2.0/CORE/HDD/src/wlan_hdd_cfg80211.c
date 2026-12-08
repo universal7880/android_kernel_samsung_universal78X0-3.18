@@ -19121,6 +19121,7 @@ static int __wlan_hdd_cfg80211_get_station(struct wiphy *wiphy,
     tANI_U32 MCSLeng = SIZE_OF_BASIC_MCS_SET;
     tANI_U16 maxRate = 0;
     tANI_U16 myRate;
+    tANI_U32 rx_rate;
     int8_t   snr = 0;
     tANI_U16 currentRate = 0;
     tANI_U8  maxSpeedMCS = 0;
@@ -19559,6 +19560,13 @@ static int __wlan_hdd_cfg80211_get_station(struct wiphy *wiphy,
         }
     }
     sinfo->filled |= STATION_INFO_TX_BITRATE;
+
+    /* Firmware reports RX bitrate in kbps. cfg80211 uses 100 kbps units. */
+    rx_rate = pAdapter->hdd_stats.ClassA_stat.rx_rate_kbps / 100;
+    if (rx_rate && rx_rate <= 0xffff) {
+        sinfo->rxrate.legacy = rx_rate;
+        sinfo->filled |= STATION_INFO_RX_BITRATE;
+    }
 
     sinfo->tx_bytes = pAdapter->stats.tx_bytes;
     sinfo->filled |= STATION_INFO_TX_BYTES;
