@@ -51,6 +51,7 @@ static struct device_attribute sec_battery_attrs[] = {
 
 	SEC_BATTERY_ATTR(batt_vf_adc),
 	SEC_BATTERY_ATTR(batt_slate_mode),
+	SEC_BATTERY_ATTR(battery_charging_enabled),
 
 	SEC_BATTERY_ATTR(batt_lp_charging),
 	SEC_BATTERY_ATTR(siop_activated),
@@ -1047,13 +1048,14 @@ static int sec_bat_set_charging_current(struct sec_battery_info *battery)
 	return 0;
 }
 
-static int sec_bat_set_charge(
+static int sec_bat_set_charge_locked(
 				struct sec_battery_info *battery,
 				int chg_mode)
 {
 	union power_supply_propval val = {0, };
 	ktime_t current_time = {0, };
 	struct timespec ts = {0, };
+	bool paused = false;
 
 /* Prevent duplicated operation with OTG and Charger mode */
 #if defined(CONFIG_CHARGER_S2MU004) || defined(CONFIG_CHARGER_S2MU005) ||\
@@ -1070,6 +1072,18 @@ static int sec_bat_set_charge(
 		(chg_mode == SEC_BAT_CHG_MODE_CHARGING)) {
 		dev_info(battery->dev, "%s: charge disable by: 0x%02x\n", __func__,
 			battery->current_event);
+		chg_mode = SEC_BAT_CHG_MODE_CHARGING_OFF;
+	}
+
+	/* Keep the input power path enabled when userspace pauses charging.
+	 * Never override an explicit CHARGING_OFF or BUCK_OFF request.
+	 */
+	if (chg_mode == SEC_BAT_CHG_MODE_CHARGING &&
+		READ_ONCE(battery->user_charging_disabled)) {
+		if (READ_ONCE(battery->user_charging_paused))
+			return 0;
+		paused = true;
+		battery->prev_safety_time = 0;
 		chg_mode = SEC_BAT_CHG_MODE_CHARGING_OFF;
 	}
 
@@ -1104,16 +1118,32 @@ static int sec_bat_set_charge(
 #endif
 	}
 
-	battery->temp_highlimit_cnt = 0;
-	battery->temp_high_cnt = 0;
-	battery->temp_low_cnt = 0;
-	battery->temp_recover_cnt = 0;
+	/* A userspace pause must not reset thermal fault debounce. */
+	if (!paused) {
+		battery->temp_highlimit_cnt = 0;
+		battery->temp_high_cnt = 0;
+		battery->temp_low_cnt = 0;
+		battery->temp_recover_cnt = 0;
+	}
 
 	val.intval = chg_mode;
 	psy_do_property(battery->pdata->charger_name, set,
 		POWER_SUPPLY_PROP_CHARGING_ENABLED, val);
 
+	WRITE_ONCE(battery->user_charging_paused, paused);
 	return 0;
+}
+
+static int sec_bat_set_charge(struct sec_battery_info *battery,
+				int chg_mode)
+{
+	int ret;
+
+	mutex_lock(&battery->charge_lock);
+	ret = sec_bat_set_charge_locked(battery, chg_mode);
+	mutex_unlock(&battery->charge_lock);
+
+	return ret;
 }
 
 static int sec_bat_get_adc_data(struct sec_battery_info *battery,
@@ -2989,7 +3019,8 @@ static void sec_bat_do_fullcharged(
 static bool sec_bat_fullcharged_check(
 				struct sec_battery_info *battery)
 {
-	if ((battery->charging_mode == SEC_BATTERY_CHARGING_NONE) ||
+	if (READ_ONCE(battery->user_charging_paused) ||
+		(battery->charging_mode == SEC_BATTERY_CHARGING_NONE) ||
 		(battery->status == POWER_SUPPLY_STATUS_NOT_CHARGING)) {
 		dev_dbg(battery->dev,
 			"%s: No Need to Check Full-Charged\n", __func__);
@@ -3951,6 +3982,17 @@ static void sec_bat_monitor_work(
 	/* update last monitor time */
 	old_ts = c_ts;
 
+	/* Serialize userspace requests with the existing battery monitor.
+	 * If charging is already blocked by another policy, leave it alone.
+	 */
+	mutex_lock(&battery->charge_lock);
+	if (READ_ONCE(battery->user_charging_disabled) &&
+		!battery->charging_block && !battery->slate_mode &&
+		(battery->status == POWER_SUPPLY_STATUS_CHARGING ||
+		 battery->status == POWER_SUPPLY_STATUS_FULL))
+		sec_bat_set_charge_locked(battery, SEC_BAT_CHG_MODE_CHARGING);
+	mutex_unlock(&battery->charge_lock);
+
 	sec_bat_get_battery_info(battery);
 #if defined(CONFIG_BATTERY_CISD)
 	sec_bat_cisd_check(battery);
@@ -4007,6 +4049,27 @@ static void sec_bat_monitor_work(
 	/* 6. additional check */
 	if (battery->pdata->monitor_additional_check)
 		battery->pdata->monitor_additional_check();
+
+	/* Resume only a user-paused charge, after normal safety checks.
+	 * The existing current-event checks in sec_bat_set_charge_locked() still apply.
+	 */
+	mutex_lock(&battery->charge_lock);
+	if (!READ_ONCE(battery->user_charging_disabled) &&
+		READ_ONCE(battery->user_charging_paused) && battery->present &&
+		battery->health == POWER_SUPPLY_HEALTH_GOOD &&
+		!battery->slate_mode && !battery->is_sysovlo &&
+		!battery->is_vbatovlo && !battery->temp_highlimit_cnt &&
+		!battery->temp_high_cnt && !battery->temp_low_cnt &&
+		battery->expired_time && is_wired_type(battery->cable_type) &&
+		battery->cable_type != POWER_SUPPLY_TYPE_OTG &&
+		battery->cable_type != POWER_SUPPLY_TYPE_POWER_SHARING &&
+		battery->cable_type != POWER_SUPPLY_TYPE_HMT_CONNECTED &&
+		battery->cable_type != POWER_SUPPLY_TYPE_UNKNOWN &&
+		battery->charging_mode != SEC_BATTERY_CHARGING_NONE &&
+		(battery->status == POWER_SUPPLY_STATUS_CHARGING ||
+		 battery->status == POWER_SUPPLY_STATUS_FULL))
+		sec_bat_set_charge_locked(battery, SEC_BAT_CHG_MODE_CHARGING);
+	mutex_unlock(&battery->charge_lock);
 
 	if ((battery->cable_type == POWER_SUPPLY_TYPE_WIRELESS ||
 		battery->cable_type == POWER_SUPPLY_TYPE_WIRELESS_STAND ||
@@ -4712,6 +4775,10 @@ ssize_t sec_bat_show_attrs(struct device *dev,
 	case BATT_SLATE_MODE:
 		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
 			battery->slate_mode);
+		break;
+	case BATTERY_CHARGING_ENABLED:
+		i += scnprintf(buf + i, PAGE_SIZE - i, "%d\n",
+			!READ_ONCE(battery->user_charging_disabled));
 		break;
 
 	case BATT_LP_CHARGING:
@@ -5511,6 +5578,17 @@ ssize_t sec_bat_store_attrs(
 	case BATT_SLAVE_CHG_TEMP_ADC:
 		break;
 	case BATT_VF_ADC:
+		break;
+	case BATTERY_CHARGING_ENABLED:
+		if (kstrtoint(buf, 10, &x) || (x != 0 && x != 1))
+			return -EINVAL;
+		mutex_lock(&battery->charge_lock);
+		WRITE_ONCE(battery->user_charging_disabled, !x);
+		mutex_unlock(&battery->charge_lock);
+		wake_lock(&battery->monitor_wake_lock);
+		queue_delayed_work(battery->monitor_wqueue,
+			&battery->monitor_work, 0);
+		ret = count;
 		break;
 	case BATT_SLATE_MODE:
 		if (sscanf(buf, "%d\n", &x) == 1) {
@@ -6642,6 +6720,10 @@ static int sec_bat_set_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
+		/* Ignore a charger full notification while charging is paused. */
+		if (READ_ONCE(battery->user_charging_paused) &&
+			val->intval == POWER_SUPPLY_STATUS_FULL)
+			break;
 		if (battery->charging_mode == SEC_BATTERY_CHARGING_1ST)
 			full_check_type = battery->pdata->full_check_type;
 		else
@@ -6895,6 +6977,10 @@ static int sec_bat_get_property(struct power_supply *psy,
 			} else
 #endif
 				val->intval = battery->status;
+			if (READ_ONCE(battery->user_charging_paused) &&
+				(val->intval == POWER_SUPPLY_STATUS_CHARGING ||
+				 val->intval == POWER_SUPPLY_STATUS_FULL))
+				val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
 		}
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_TYPE:
@@ -6991,6 +7077,8 @@ static int sec_bat_get_property(struct power_supply *psy,
 		if (battery->pdata->fake_capacity) {
 			val->intval = 90;
 			pr_info("%s : capacity(%d)\n", __func__, val->intval);
+		} else if (READ_ONCE(battery->user_charging_paused)) {
+			val->intval = battery->capacity;
 		} else {
 #if defined(CONFIG_SAMSUNG_BATTERY_ENG_TEST)
 			if (battery->status == POWER_SUPPLY_STATUS_FULL) {
@@ -7017,7 +7105,7 @@ static int sec_bat_get_property(struct power_supply *psy,
 		break;
 #if defined(CONFIG_CALC_TIME_TO_FULL)
 	case POWER_SUPPLY_PROP_TIME_TO_FULL_NOW:
-		if (battery->capacity == 100) {
+		if (READ_ONCE(battery->user_charging_paused) || battery->capacity == 100) {
 			val->intval = -1;
 			break;
 		}
@@ -9668,6 +9756,7 @@ static int sec_battery_probe(struct platform_device *pdev)
 	mutex_init(&battery->misclock);
 	mutex_init(&battery->batt_handlelock);
 	mutex_init(&battery->current_eventlock);
+	mutex_init(&battery->charge_lock);
 
 	dev_dbg(battery->dev, "%s: ADC init\n", __func__);
 
@@ -9778,6 +9867,8 @@ static int sec_battery_probe(struct platform_device *pdev)
 	battery->factory_mode = false;
 	battery->store_mode = false;
 	battery->slate_mode = false;
+	battery->user_charging_disabled = false;
+	battery->user_charging_paused = false;
 	battery->is_hc_usb = false;
 	battery->pdic_attach = false;
 	battery->pdic_ps_rdy = false;
@@ -10092,6 +10183,7 @@ err_irq:
 	mutex_destroy(&battery->iolock);
 	mutex_destroy(&battery->misclock);
 	mutex_destroy(&battery->batt_handlelock);
+	mutex_destroy(&battery->charge_lock);
 	mutex_destroy(&battery->current_eventlock);
 	kfree(pdata);
 err_bat_free:
@@ -10133,6 +10225,7 @@ static int __devexit sec_battery_remove(struct platform_device *pdev)
 	mutex_destroy(&battery->iolock);
 	mutex_destroy(&battery->misclock);
 	mutex_destroy(&battery->batt_handlelock);
+	mutex_destroy(&battery->charge_lock);
 	mutex_destroy(&battery->current_eventlock);
 #ifdef CONFIG_OF
 	adc_exit(battery);

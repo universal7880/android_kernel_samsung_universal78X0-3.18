@@ -359,6 +359,8 @@ struct sec_battery_info {
 	bool factory_mode;
 	bool store_mode;
 	bool slate_mode;
+	bool user_charging_disabled;
+	bool user_charging_paused;
 
 	/* MTBF test for CMCC */
 	bool is_hc_usb;
@@ -413,6 +415,7 @@ struct sec_battery_info {
 	struct wake_lock misc_event_wake_lock;
 	struct mutex batt_handlelock;
 	struct mutex current_eventlock;
+	struct mutex charge_lock;
 
 	bool stop_timer;
 	unsigned long prev_safety_time;
@@ -479,6 +482,7 @@ enum {
 	BATT_SLAVE_CHG_TEMP_ADC,
 	BATT_VF_ADC,
 	BATT_SLATE_MODE,
+	BATTERY_CHARGING_ENABLED,
 
 	BATT_LP_CHARGING,
 	SIOP_ACTIVATED,
