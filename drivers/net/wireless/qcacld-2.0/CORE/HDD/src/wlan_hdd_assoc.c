@@ -108,6 +108,10 @@ v_U8_t ccpRSNOui08[ HDD_RSN_OUI_SIZE ] = { 0x00, 0x0F, 0xAC, 0x05 };
 #define FT_ASSOC_REQ_IES_OFFSET 4 /* Capability(2) + LI(2) */
 #endif
 
+/* Fixed fields preceding the IEs in association frame bodies. */
+#define HDD_ASSOC_REQ_IES_OFFSET 4
+#define HDD_ASSOC_RSP_IES_OFFSET 6
+
 #define BEACON_FRAME_IES_OFFSET 12
 
 static eHalStatus hdd_RoamSetKeyCompleteHandler( hdd_adapter_t *pAdapter,
@@ -2406,12 +2410,26 @@ static eHalStatus hdd_AssociationCompletionHandler( hdd_adapter_t *pAdapter, tCs
                                __func__, MAC_ADDR_ARRAY(pRoamInfo->bssid),
                                roamResult, roamStatus);
 
-                        /* inform connect result to nl80211 */
-                        hdd_connect_result(dev, pRoamInfo->bssid,
-                                reqRsnIe, reqRsnLength,
-                                rspRsnIe, rspRsnLength,
-                                WLAN_STATUS_SUCCESS,
-                                GFP_KERNEL);
+                        /* Report full association IEs for HT/VHT capabilities. */
+                        if (pRoamInfo->pbFrames &&
+                            pRoamInfo->nAssocReqLength > HDD_ASSOC_REQ_IES_OFFSET &&
+                            pRoamInfo->nAssocRspLength > HDD_ASSOC_RSP_IES_OFFSET) {
+                            u8 *req = pRoamInfo->pbFrames +
+                                      pRoamInfo->nBeaconLength;
+                            u8 *rsp = req + pRoamInfo->nAssocReqLength;
+
+                            hdd_connect_result(dev, pRoamInfo->bssid,
+                                    req + HDD_ASSOC_REQ_IES_OFFSET,
+                                    pRoamInfo->nAssocReqLength - HDD_ASSOC_REQ_IES_OFFSET,
+                                    rsp + HDD_ASSOC_RSP_IES_OFFSET,
+                                    pRoamInfo->nAssocRspLength - HDD_ASSOC_RSP_IES_OFFSET,
+                                    WLAN_STATUS_SUCCESS, GFP_KERNEL);
+                        } else {
+                            hdd_connect_result(dev, pRoamInfo->bssid,
+                                    reqRsnIe, reqRsnLength,
+                                    rspRsnIe, rspRsnLength,
+                                    WLAN_STATUS_SUCCESS, GFP_KERNEL);
+                        }
                     }
                 }
             }
