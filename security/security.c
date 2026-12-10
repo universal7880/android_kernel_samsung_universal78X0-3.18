@@ -362,6 +362,12 @@ int security_dentry_init_security(struct dentry *dentry, int mode,
 }
 EXPORT_SYMBOL(security_dentry_init_security);
 
+int security_inode_init_security_anon(struct inode *inode,
+				      const struct qstr *name)
+{
+	return security_ops->inode_init_security_anon(inode, name);
+}
+
 int security_inode_init_security(struct inode *inode, struct inode *dir,
 				 const struct qstr *qstr,
 				 const initxattrs initxattrs, void *fs_data)

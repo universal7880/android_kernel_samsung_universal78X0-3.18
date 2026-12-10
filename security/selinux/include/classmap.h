@@ -155,5 +155,6 @@ struct security_class_mapping secclass_map[] = {
 	{ "bpf", { "map_create", "map_read", "map_write", "prog_load", "prog_run", NULL } },
 	{ "perf_event",
 	  { "open", "cpu", "kernel", "tracepoint", "read", "write", NULL } },
+	{ "anon_inode", { COMMON_FILE_PERMS, NULL } },
 	{ NULL }
   };

@@ -148,6 +148,12 @@ static void cap_inode_free_security(struct inode *inode)
 {
 }
 
+static int cap_inode_init_security_anon(struct inode *inode,
+					const struct qstr *name)
+{
+	return 0;
+}
+
 static int cap_inode_init_security(struct inode *inode, struct inode *dir,
 				   const struct qstr *qstr, const char **name,
 				   void **value, size_t *len)
@@ -985,6 +991,7 @@ void __init security_fixup_ops(struct security_operations *ops)
 	set_to_cap_if_null(ops, dentry_init_security);
 	set_to_cap_if_null(ops, inode_alloc_security);
 	set_to_cap_if_null(ops, inode_free_security);
+	set_to_cap_if_null(ops, inode_init_security_anon);
 	set_to_cap_if_null(ops, inode_init_security);
 	set_to_cap_if_null(ops, inode_create);
 	set_to_cap_if_null(ops, inode_link);
