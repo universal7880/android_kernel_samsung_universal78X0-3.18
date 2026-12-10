@@ -1847,9 +1847,11 @@ static bool __skb_splice_bits(struct sk_buff *skb, struct pipe_inode_info *pipe,
  * the frag list, if such a thing exists. We'd probably need to recurse to
  * handle that cleanly.
  */
-int skb_splice_bits(struct sk_buff *skb, unsigned int offset,
-		    struct pipe_inode_info *pipe, unsigned int tlen,
-		    unsigned int flags)
+int skb_splice_bits_with_callback(struct sk_buff *skb, struct sock *sk,
+		unsigned int offset, struct pipe_inode_info *pipe,
+		unsigned int tlen, unsigned int flags,
+		ssize_t (*splice_cb)(struct sock *, struct pipe_inode_info *,
+				     struct splice_pipe_desc *))
 {
 	struct partial_page partial[MAX_SKB_FRAGS];
 	struct page *pages[MAX_SKB_FRAGS];
@@ -1862,7 +1864,6 @@ int skb_splice_bits(struct sk_buff *skb, unsigned int offset,
 		.spd_release = sock_spd_release,
 	};
 	struct sk_buff *frag_iter;
-	struct sock *sk = skb->sk;
 	int ret = 0;
 
 	/*
@@ -1885,22 +1886,31 @@ int skb_splice_bits(struct sk_buff *skb, unsigned int offset,
 	}
 
 done:
-	if (spd.nr_pages) {
-		/*
-		 * Drop the socket lock, otherwise we have reverse
-		 * locking dependencies between sk_lock and i_mutex
-		 * here as compared to sendfile(). We enter here
-		 * with the socket lock held, and splice_to_pipe() will
-		 * grab the pipe inode lock. For sendfile() emulation,
-		 * we call into ->sendpage() with the i_mutex lock held
-		 * and networking will grab the socket lock.
-		 */
-		release_sock(sk);
-		ret = splice_to_pipe(pipe, &spd);
-		lock_sock(sk);
-	}
+	if (spd.nr_pages)
+		ret = splice_cb(sk, pipe, &spd);
 
 	return ret;
+}
+EXPORT_SYMBOL_GPL(skb_splice_bits_with_callback);
+
+static ssize_t skb_splice_to_pipe(struct sock *sk, struct pipe_inode_info *pipe,
+				  struct splice_pipe_desc *spd)
+{
+	ssize_t ret;
+
+	/* Do not take the pipe lock while holding the socket lock. */
+	release_sock(sk);
+	ret = splice_to_pipe(pipe, spd);
+	lock_sock(sk);
+	return ret;
+}
+
+int skb_splice_bits(struct sk_buff *skb, unsigned int offset,
+		    struct pipe_inode_info *pipe, unsigned int tlen,
+		    unsigned int flags)
+{
+	return skb_splice_bits_with_callback(skb, skb->sk, offset, pipe, tlen,
+					     flags, skb_splice_to_pipe);
 }
 
 /**

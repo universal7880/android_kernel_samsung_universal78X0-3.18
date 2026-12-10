@@ -159,6 +159,7 @@
 struct net_device;
 struct scatterlist;
 struct pipe_inode_info;
+struct splice_pipe_desc;
 
 #if defined(CONFIG_NF_CONNTRACK) || defined(CONFIG_NF_CONNTRACK_MODULE)
 struct nf_conntrack {
@@ -2828,6 +2829,11 @@ int skb_copy_bits(const struct sk_buff *skb, int offset, void *to, int len);
 int skb_store_bits(struct sk_buff *skb, int offset, const void *from, int len);
 __wsum skb_copy_and_csum_bits(const struct sk_buff *skb, int offset, u8 *to,
 			      int len, __wsum csum);
+int skb_splice_bits_with_callback(struct sk_buff *skb, struct sock *sk,
+		unsigned int offset, struct pipe_inode_info *pipe,
+		unsigned int len, unsigned int flags,
+		ssize_t (*splice_cb)(struct sock *, struct pipe_inode_info *,
+				     struct splice_pipe_desc *));
 int skb_splice_bits(struct sk_buff *skb, unsigned int offset,
 		    struct pipe_inode_info *pipe, unsigned int len,
 		    unsigned int flags);

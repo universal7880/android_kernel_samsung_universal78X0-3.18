@@ -99,6 +99,7 @@
 #include <linux/net.h>
 #include <linux/in.h>
 #include <linux/fs.h>
+#include <linux/splice.h>
 #include <linux/slab.h>
 #include <asm/uaccess.h>
 #include <linux/skbuff.h>
@@ -553,6 +554,7 @@ static void unix_release_sock(struct sock *sk, int embrion)
 		if (state == TCP_LISTEN)
 			unix_release_sock(skb->sk, 1);
 		/* passed fds are erased in the kfree_skb hook	      */
+		WRITE_ONCE(UNIXCB(skb).consumed, skb->len);
 		kfree_skb(skb);
 	}
 
@@ -643,6 +645,9 @@ static int unix_stream_sendmsg(struct kiocb *, struct socket *,
 			       struct msghdr *, size_t);
 static int unix_stream_recvmsg(struct kiocb *, struct socket *,
 			       struct msghdr *, size_t, int);
+static ssize_t unix_stream_splice_read(struct socket *, loff_t *,
+				       struct pipe_inode_info *, size_t,
+				       unsigned int);
 static int unix_dgram_sendmsg(struct kiocb *, struct socket *,
 			      struct msghdr *, size_t);
 static int unix_dgram_recvmsg(struct kiocb *, struct socket *,
@@ -685,6 +690,7 @@ static const struct proto_ops unix_stream_ops = {
 	.getsockopt =	sock_no_getsockopt,
 	.sendmsg =	unix_stream_sendmsg,
 	.recvmsg =	unix_stream_recvmsg,
+	.splice_read =	unix_stream_splice_read,
 	.mmap =		sock_no_mmap,
 	.sendpage =	sock_no_sendpage,
 	.set_peek_off =	unix_set_peek_off,
@@ -2107,15 +2113,35 @@ static unsigned int unix_skb_len(const struct sk_buff *skb)
 	return skb->len - UNIXCB(skb).consumed;
 }
 
-static int unix_stream_recvmsg(struct kiocb *iocb, struct socket *sock,
-			       struct msghdr *msg, size_t size,
-			       int flags)
+struct unix_stream_read_state {
+	struct socket *sock;
+	struct msghdr *msg;
+	struct scm_cookie *scm;
+	struct pipe_inode_info *pipe;
+	unsigned int splice_flags;
+};
+
+static ssize_t unix_splice_to_pipe(struct sock *sk, struct pipe_inode_info *pipe,
+				   struct splice_pipe_desc *spd)
 {
-	struct sock_iocb *siocb = kiocb_to_siocb(iocb);
-	struct scm_cookie tmp_scm;
+	struct unix_sock *u = unix_sk(sk);
+	ssize_t ret;
+
+	mutex_unlock(&u->readlock);
+	ret = splice_to_pipe(pipe, spd);
+	mutex_lock(&u->readlock);
+	return ret;
+}
+
+static int unix_stream_read_generic(struct unix_stream_read_state *state,
+				    size_t size, int flags)
+{
+	struct socket *sock = state->sock;
+	struct msghdr *msg = state->msg;
+	struct scm_cookie *scm = state->scm;
 	struct sock *sk = sock->sk;
 	struct unix_sock *u = unix_sk(sk);
-	DECLARE_SOCKADDR(struct sockaddr_un *, sunaddr, msg->msg_name);
+	bool copy_addr = msg && msg->msg_name;
 	int copied = 0;
 	int noblock = flags & MSG_DONTWAIT;
 	int check_creds = 0;
@@ -2140,11 +2166,6 @@ static int unix_stream_recvmsg(struct kiocb *iocb, struct socket *sock,
 	/* Lock the socket to prevent queue disordering
 	 * while sleeps in memcpy_tomsg
 	 */
-
-	if (!siocb->scm) {
-		siocb->scm = &tmp_scm;
-		memset(&tmp_scm, 0, sizeof(tmp_scm));
-	}
 
 	mutex_lock(&u->readlock);
 
@@ -2213,31 +2234,53 @@ again:
 
 		if (check_creds) {
 			/* Never glue messages from different writers */
-			if ((UNIXCB(skb).pid  != siocb->scm->pid) ||
-			    !uid_eq(UNIXCB(skb).uid, siocb->scm->creds.uid) ||
-			    !gid_eq(UNIXCB(skb).gid, siocb->scm->creds.gid))
+			if ((UNIXCB(skb).pid  != scm->pid) ||
+			    !uid_eq(UNIXCB(skb).uid, scm->creds.uid) ||
+			    !gid_eq(UNIXCB(skb).gid, scm->creds.gid))
 				break;
 		} else if (test_bit(SOCK_PASSCRED, &sock->flags)) {
 			/* Copy credentials */
-			scm_set_cred(siocb->scm, UNIXCB(skb).pid, UNIXCB(skb).uid, UNIXCB(skb).gid);
+			scm_set_cred(scm, UNIXCB(skb).pid, UNIXCB(skb).uid, UNIXCB(skb).gid);
 			check_creds = 1;
 		}
 
 		/* Copy address just once */
-		if (sunaddr) {
+		if (copy_addr) {
 			unix_copy_addr(msg, skb->sk);
-			sunaddr = NULL;
+			copy_addr = false;
 		}
 
 		chunk = min_t(unsigned int, unix_skb_len(skb) - skip, size);
-		if (skb_copy_datagram_iovec(skb, UNIXCB(skb).consumed + skip,
-					    msg->msg_iov, chunk)) {
-			if (copied == 0)
-				copied = -EFAULT;
-			break;
+		if (state->pipe) {
+			unsigned int consumed = UNIXCB(skb).consumed;
+			unsigned int new_consumed;
+
+			/* Keep the skb alive while the callback drops readlock. */
+			skb_get(skb);
+			chunk = skb_splice_bits_with_callback(skb, sk,
+					consumed + skip, state->pipe, chunk,
+					state->splice_flags, unix_splice_to_pipe);
+			new_consumed = ACCESS_ONCE(UNIXCB(skb).consumed);
+			consume_skb(skb);
+			if (chunk <= 0) {
+				err = chunk;
+				break;
+			}
+
+			copied += chunk;
+			/* Do not consume bytes another reader already removed. */
+			if (consumed + chunk <= new_consumed)
+				break;
+			chunk -= new_consumed - consumed;
+		} else {
+			if (skb_copy_datagram_iovec(skb, UNIXCB(skb).consumed + skip,
+						   msg->msg_iov, chunk)) {
+				err = -EFAULT;
+				break;
+			}
+			copied += chunk;
+			size -= chunk;
 		}
-		copied += chunk;
-		size -= chunk;
 
 		/* Mark read part of skb as used */
 		if (!(flags & MSG_PEEK)) {
@@ -2246,7 +2289,7 @@ again:
 			sk_peek_offset_bwd(sk, chunk);
 
 			if (UNIXCB(skb).fp)
-				unix_detach_fds(siocb->scm, skb);
+				unix_detach_fds(scm, skb);
 
 			if (unix_skb_len(skb))
 				break;
@@ -2254,13 +2297,13 @@ again:
 			skb_unlink(skb, &sk->sk_receive_queue);
 			consume_skb(skb);
 
-			if (siocb->scm->fp)
+			if (state->pipe || scm->fp)
 				break;
 		} else {
 			/* It is questionable, see note in unix_dgram_recvmsg.
 			 */
 			if (UNIXCB(skb).fp)
-				siocb->scm->fp = scm_fp_dup(UNIXCB(skb).fp);
+				scm->fp = scm_fp_dup(UNIXCB(skb).fp);
 
 			sk_peek_offset_fwd(sk, chunk);
 
@@ -2279,9 +2322,48 @@ again:
 	} while (size);
 
 	mutex_unlock(&u->readlock);
-	scm_recv(sock, msg, siocb->scm, flags);
+	if (msg)
+		scm_recv(sock, msg, scm, flags);
 out:
 	return copied ? : err;
+}
+
+static int unix_stream_recvmsg(struct kiocb *iocb, struct socket *sock,
+			       struct msghdr *msg, size_t size, int flags)
+{
+	struct sock_iocb *siocb = kiocb_to_siocb(iocb);
+	struct scm_cookie tmp_scm = {};
+	struct unix_stream_read_state state = {
+		.sock = sock,
+		.msg = msg,
+		.scm = siocb->scm ?: &tmp_scm,
+	};
+
+	return unix_stream_read_generic(&state, size, flags);
+}
+
+static ssize_t unix_stream_splice_read(struct socket *sock, loff_t *ppos,
+				      struct pipe_inode_info *pipe, size_t size,
+				      unsigned int flags)
+{
+	struct scm_cookie scm = {};
+	struct unix_stream_read_state state = {
+		.sock = sock,
+		.scm = &scm,
+		.pipe = pipe,
+		.splice_flags = flags,
+	};
+	int msg_flags = 0;
+	ssize_t ret;
+
+	if (*ppos)
+		return -ESPIPE;
+	if ((sock->file->f_flags & O_NONBLOCK) || (flags & SPLICE_F_NONBLOCK))
+		msg_flags = MSG_DONTWAIT;
+
+	ret = unix_stream_read_generic(&state, size, msg_flags);
+	scm_destroy(&scm);
+	return ret;
 }
 
 static int unix_shutdown(struct socket *sock, int mode)
