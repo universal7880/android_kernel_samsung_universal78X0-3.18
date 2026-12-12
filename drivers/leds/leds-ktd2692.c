@@ -127,15 +127,31 @@ static int ktd2692_write_data(unsigned data)
 	return err;
 }
 
+static int ktd2692_torch_current(const struct ktd2692_platform_data *pdata,
+				 int value)
+{
+	u32 level;
+
+	if (value == 100)
+		return pdata->factory_current_value;
+
+	if (pdata->torch_table_enable && value >= 1001 && value < 1001 + TORCH_STEP) {
+		level = pdata->torch_table[value - 1001];
+		/* DT levels are one-based, the movie current register starts at zero. */
+		if (level && level - 1 <= KTD2692_MOVIE_CURRENT16)
+			return level - 1;
+	}
+
+	return pdata->torch_current_value;
+}
+
 ssize_t ktd2692_flash_store(struct device *dev,
 			struct device_attribute *attr, const char *buf,
 			size_t count)
 {
 	int value = 0;
-	//int brightness_value = 0;
 	int ret = 0;
 	unsigned long flags = 0;
-	//int torch_intensity = -1;
 
 	if ((buf == NULL) || kstrtouint(buf, 10, &value)) {
 		return -1;
@@ -185,32 +201,8 @@ ssize_t ktd2692_flash_store(struct device *dev,
 			ktd2692_write_data(global_ktd2692data->flash_timeout|
 								KTD2692_ADDR_FLASH_TIMEOUT_SETTING);
 #endif
-			if(value == 1){
-				LED_ERROR("KTD2692-TORCH ON. :value(%d), torchcurrent %d\n", value, global_ktd2692data->torch_current_value);
-				ktd2692_write_data(global_ktd2692data->torch_current_value|
-									KTD2692_ADDR_MOVIE_CURRENT_SETTING);
-			}
-			else if (value == 100) {
-				ktd2692_write_data(global_ktd2692data->factory_current_value|
-									KTD2692_ADDR_MOVIE_CURRENT_SETTING);
-			} else if (1001 <= value && value <= 1010) {
-#ifdef TORCH_SYSFS
-				brightness_value = value - 1001;
-				if (global_ktd2692data->torch_table[brightness_value] != 0) {
-					torch_intensity = KTD2692_CAL_MOVIE_CURRENT(KTD2692_TORCH_STEP_LEVEL_CURRENT(global_ktd2692data->torch_table[brightness_value], KTD2692_MAX_CURRENT),
-						KTD2692_MAX_CURRENT);
-				}
-				if (torch_intensity < 0) {
-					LED_INFO("KTD2692-force to set as default : %d\n", global_ktd2692data->torch_current_value);
-					torch_intensity = global_ktd2692data->torch_current_value;
-				}
-				ktd2692_write_data(torch_intensity|
-									KTD2692_ADDR_MOVIE_CURRENT_SETTING);
-#endif								
-			} else {
-				ktd2692_write_data(global_ktd2692data->torch_current_value|
-									KTD2692_ADDR_MOVIE_CURRENT_SETTING);
-			}
+			ktd2692_write_data(KTD2692_ADDR_MOVIE_CURRENT_SETTING |
+					   ktd2692_torch_current(global_ktd2692data, value));
 			ktd2692_write_data(global_ktd2692data->mode_status|
 								KTD2692_ADDR_MOVIE_FLASHMODE_CONTROL);
 			spin_unlock_irqrestore(&global_ktd2692data->int_lock, flags);
@@ -388,10 +380,6 @@ static int ktd2692_parse_dt(struct device *dev,
 {
 	struct device_node *dnode = dev->of_node;
 	u32 buffer = 0;
-	int ret = 0;
-#ifdef TORCH_SYSFS	
-	u32 torch_table_enable = 0;
-#endif
 
 	/* Defulat Value */
 	pdata->LVP_Voltage = KTD2692_DISABLE_LVP;
@@ -448,20 +436,17 @@ static int ktd2692_parse_dt(struct device *dev,
 			buffer, KTD2692_MOVIE_CURRENT(buffer, KTD2692_MAX_CURRENT));
 		pdata->torch_current_value = KTD2692_MOVIE_CURRENT(buffer, KTD2692_MAX_CURRENT);
 	}
-#ifdef TORCH_SYSFS
-	ret = of_property_read_u32(dnode, "torch_table_enable", &torch_table_enable);
-	if (ret) {
-		pr_info("%s failed to get a torch_table_enable\n", __func__);
-	}
-	if (torch_table_enable == 1) {
-		pdata->torch_table_enable = torch_table_enable;
-		ret = of_property_read_u32_array(dnode, "torch_table", pdata->torch_table, TORCH_STEP);
-	} else {
-		pdata->torch_table_enable = 0;
-	}
-#endif	
 
-	return ret;
+	if (!of_property_read_u32(dnode, "torch_table_enable", &buffer) &&
+	    buffer == 1) {
+		if (of_property_read_u32_array(dnode, "torch_table",
+					       pdata->torch_table, TORCH_STEP))
+			dev_warn(dev, "Invalid torch table, using default current\n");
+		else
+			pdata->torch_table_enable = 1;
+	}
+
+	return 0;
 }
 
 static int ktd2692_probe(struct platform_device *pdev)

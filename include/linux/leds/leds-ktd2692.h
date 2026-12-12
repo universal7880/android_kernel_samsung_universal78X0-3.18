@@ -169,7 +169,7 @@ struct ktd2692_platform_data {
 	int iris_led_tz;
 #endif
 	int torch_table_enable;
-	int torch_table[TORCH_STEP];
+	u32 torch_table[TORCH_STEP];
 	bool is_torch_enable;
 	struct workqueue_struct *wqueue;
 	struct work_struct	ktd269_work;
