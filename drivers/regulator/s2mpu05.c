@@ -825,6 +825,16 @@ static int s2mpu05_pmic_probe(struct platform_device *pdev)
 	sec_reg_write(iodev, 0x71, 0x80);	/* seq. L11~L4 */
 	sec_reg_write(iodev, 0x72, 0x0F);	/* seq. L19~L12 */
 
+#ifdef CONFIG_SOC_EXYNOS7880
+	/* Mode zero hands LDO10 control to PWRRGTON_G3D. */
+	ret = sec_reg_update(iodev, S2MPU05_REG_L10CTRL, 0,
+			     S2MPU05_ENABLE_MASK);
+	if (ret) {
+		dev_err(&pdev->dev, "Failed to set LDO10 G3D mode: %d\n", ret);
+		goto err;
+	}
+#endif
+
 #ifdef CONFIG_SEC_PM
 	ap_pmic_dev = sec_device_create(NULL, "ap_pmic");
 
