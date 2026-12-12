@@ -523,9 +523,9 @@ int typec_init(void *_data)
 	pdic_data->typec_cap.port_type_set = typec_port_type_set;
 	pdic_data->typec_cap.type = TYPEC_PORT_DRP;
 	pdic_data->port = typec_register_port(pdic_data->dev, &pdic_data->typec_cap);
-	if (IS_ERR(pdic_data->port)) {
+	if (IS_ERR_OR_NULL(pdic_data->port)) {
 		pr_err("%s : unable to register typec_register_port\n", __func__);
-		return -1;
+		return pdic_data->port ? PTR_ERR(pdic_data->port) : -ENODEV;
 	} else
 		pr_err("%s : success typec_register_port port=%pK\n", __func__, pdic_data->port);
 
