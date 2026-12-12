@@ -8996,22 +8996,23 @@ static int wlan_hdd_read_mac_addr(unsigned char *mac);
 unsigned char* wlan_hdd_sec_get_mac_addr(int i)
 {
 	tSirMacAddr customMacAddr;
+	int idx;
+
 	if (!sec_mac_loaded) {
 		// station mac
 		if (wlan_hdd_read_mac_addr(sec_mac_addrs[0].bytes) < 0)
 			return NULL;	// Cannot read MAC
 
-		// hotspot mac == sta mac
-		memcpy(&sec_mac_addrs[1].bytes[0], &sec_mac_addrs[0].bytes[0], 6);
-		sec_mac_addrs[1].bytes[0] |= 2;
+		/* Keep the factory address on the primary interface. Derive
+		 * distinct locally administered unicast addresses for the rest.
+		 */
+		for (idx = 1; idx < VOS_MAX_CONCURRENCY_PERSONA; idx++) {
+			u8 *addr = sec_mac_addrs[idx].bytes;
 
-		// p2p mac
-		memcpy(&sec_mac_addrs[2].bytes[0], &sec_mac_addrs[0].bytes[0], 6);
-		sec_mac_addrs[2].bytes[0] |= 4;
-
-		// monitor mac == sta mac
-		memcpy(&sec_mac_addrs[3].bytes[0], &sec_mac_addrs[0].bytes[0], 6);
-		sec_mac_addrs[3].bytes[0] |= 8;
+			memcpy(addr, sec_mac_addrs[0].bytes, VOS_MAC_ADDR_SIZE);
+			addr[0] = (addr[0] & ~0x01) | 0x02;
+			addr[VOS_MAC_ADDR_SIZE - 1] ^= idx;
+		}
 
         vos_mem_copy(&customMacAddr,
 		&sec_mac_addrs[0].bytes[0],
