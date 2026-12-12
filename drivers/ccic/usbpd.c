@@ -535,6 +535,7 @@ void usbpd_reinit(struct device *dev)
 	usbpd_init_counters(pd_data);
 	usbpd_init_protocol(pd_data);
 	usbpd_init_policy(pd_data);
+	usbpd_init_manager_val(pd_data);
 	reinit_completion(&pd_data->msg_arrived);
 	pd_data->wait_for_msg_arrived = 0;
 	complete(&pd_data->msg_arrived);
