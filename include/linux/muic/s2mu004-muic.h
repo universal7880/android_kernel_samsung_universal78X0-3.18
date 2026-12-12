@@ -334,6 +334,7 @@ struct s2mu004_muic_data {
 #if defined(CONFIG_HV_MUIC_S2MU004_AFC)
 	int irq_dnres;
 	int irq_mrxrdy;
+	int irq_mrxtrf;
 	int irq_mpnack;
 	int irq_vbadc;
 	int irq_vdnmon;

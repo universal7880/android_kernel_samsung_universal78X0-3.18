@@ -140,6 +140,28 @@ muic_afc_data_t prepare_dupli_to_prepare_dupli = {
 	.next			= &prepare_to_qc_prepare,
 };
 
+#ifdef CONFIG_SOC_EXYNOS7880
+static muic_afc_data_t prepare_dupli_to_qc = {
+	.new_dev		= ATTACHED_DEV_QC_CHARGER_PREPARE_MUIC,
+	.afc_name		= "QC charger Prepare",
+	.afc_irq		= MUIC_AFC_IRQ_MRXTRF,
+	.status_vbadc		= VBADC_DONTCARE,
+	.status_vdnmon		= VDNMON_DONTCARE,
+	.function_num		= FUNC_PREPARE_TO_QC_PREPARE,
+	.next			= &prepare_dupli_to_prepare_dupli,
+};
+
+static muic_afc_data_t prepare_dupli_to_afc_early_9v = {
+	.new_dev		= ATTACHED_DEV_AFC_CHARGER_9V_MUIC,
+	.afc_name		= "AFC charger 9V (mrxrdy)",
+	.afc_irq		= MUIC_AFC_IRQ_MRXRDY,
+	.status_vbadc		= VBADC_AFC_9V,
+	.status_vdnmon		= VDNMON_DONTCARE,
+	.function_num		= FUNC_PREPARE_DUPLI_TO_AFC_9V,
+	.next			= &prepare_dupli_to_qc,
+};
+#endif
+
 muic_afc_data_t prepare_dupli_to_afc_9v = {
 	.new_dev		= ATTACHED_DEV_AFC_CHARGER_9V_MUIC,
 	.afc_name		= "AFC charger 9V",
@@ -147,7 +169,11 @@ muic_afc_data_t prepare_dupli_to_afc_9v = {
 	.status_vbadc		= VBADC_AFC_9V,
 	.status_vdnmon          = VDNMON_DONTCARE,
 	.function_num		= FUNC_PREPARE_DUPLI_TO_AFC_9V,
+#ifdef CONFIG_SOC_EXYNOS7880
+	.next			= &prepare_dupli_to_afc_early_9v,
+#else
 	.next			= &prepare_dupli_to_prepare_dupli,
+#endif
 };
 
 muic_afc_data_t prepare_dupli_to_afc_err_v = {
@@ -861,6 +887,8 @@ static bool muic_check_hv_irq
 		afc_irq = MUIC_AFC_IRQ_VBADC;
 	else if (irq == muic_data->irq_mrxrdy)
 		afc_irq = MUIC_AFC_IRQ_MRXRDY;
+	else if (muic_data->irq_mrxtrf && irq == muic_data->irq_mrxtrf)
+		afc_irq = MUIC_AFC_IRQ_MRXTRF;
 	else if(irq == muic_data->irq_vdnmon)
 		afc_irq = MUIC_AFC_IRQ_VDNMON;
 	else if (irq == muic_data->irq_mpnack)
@@ -1631,7 +1659,8 @@ static irqreturn_t s2mu004_muic_hv_irq(int irq, void *data)
 			}
 		}
 		/* After ping , if there is response then cancle mpnack work */
-		if ((irq == muic_data->irq_mrxrdy) || (irq == muic_data->irq_mpnack)) {
+		if (irq == muic_data->irq_mrxrdy || irq == muic_data->irq_mpnack ||
+		    (muic_data->irq_mrxtrf && irq == muic_data->irq_mrxtrf)) {
 			cancel_delayed_work(&muic_data->afc_send_mpnack);
 			cancel_delayed_work(&muic_data->afc_control_ping_retry);
 		}
@@ -1682,6 +1711,10 @@ int s2mu004_afc_muic_irq_init(struct s2mu004_muic_data *muic_data)
 		muic_data->irq_vbadc = irq_base + S2MU004_AFC_IRQ_VbADC;
 		REQUEST_HV_IRQ(muic_data->irq_vbadc, muic_data, "muic-vbadc");
 
+#ifdef CONFIG_SOC_EXYNOS7880
+		muic_data->irq_mrxtrf = irq_base + S2MU004_AFC_IRQ_MRxTrf;
+		REQUEST_HV_IRQ(muic_data->irq_mrxtrf, muic_data, "muic-mrxtrf");
+#endif
 		muic_data->irq_mpnack = irq_base + S2MU004_AFC_IRQ_MPNack;
 		REQUEST_HV_IRQ(muic_data->irq_mpnack, muic_data, "muic-mpnack");
 
@@ -1711,6 +1744,7 @@ void s2mu004_hv_muic_free_irqs(struct s2mu004_muic_data *muic_data)
 	FREE_HV_IRQ(muic_data->irq_vdnmon, muic_data, "muic-vdnmon");
 //	FREE_HV_IRQ(muic_data->irq_dnres, muic_data, "muic-dnres");
 	FREE_HV_IRQ(muic_data->irq_mrxrdy, muic_data, "muic-mrxrdy");
+	FREE_HV_IRQ(muic_data->irq_mrxtrf, muic_data, "muic-mrxtrf");
 	FREE_HV_IRQ(muic_data->irq_mpnack, muic_data, "muic-mpnack");
 	FREE_HV_IRQ(muic_data->irq_vbadc, muic_data, "muic-vbadc");
 }
