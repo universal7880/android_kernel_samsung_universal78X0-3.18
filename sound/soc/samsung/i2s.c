@@ -1767,7 +1767,7 @@ static int samsung_i2s_probe(struct platform_device *pdev)
 	struct resource *res;
 	u32 regs_base, quirks = 0;
 	u32 amixer = 0;
-	int slotnum;
+	u32 slotnum = I2S_DEFAULT_SLOT_NUM;
 #ifdef CONFIG_SND_SAMSUNG_IDMA
 	u32 idma_addr;
 #endif
@@ -1844,11 +1844,11 @@ static int samsung_i2s_probe(struct platform_device *pdev)
 
 		if (of_find_property(np, "samsung,supports-tdm", NULL)) {
 			quirks |= QUIRK_SUPPORTS_TDM;
-			of_property_read_u32(np, "samsung,tdm-slotnum", &slotnum);
-			if (!slotnum)
-				pri_dai->slotnum = I2S_DEFAULT_SLOT_NUM;
-			dev_info(&pdev->dev, "TDM mode was applied : %d\n",
-				slotnum);
+			if (of_property_read_u32(np, "samsung,tdm-slotnum", &slotnum) ||
+			    slotnum < I2S_DEFAULT_SLOT_NUM)
+				slotnum = I2S_DEFAULT_SLOT_NUM;
+			dev_info(&pdev->dev, "TDM mode was applied : %u\n",
+				 slotnum);
 		}
 
 		if (of_find_property(np, "samsung,supports-low-rfs", NULL))
