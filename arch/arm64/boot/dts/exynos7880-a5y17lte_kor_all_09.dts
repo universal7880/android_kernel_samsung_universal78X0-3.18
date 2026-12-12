@@ -31,7 +31,7 @@
 	hsi2c@10610000 {
 		audio_codec_cod3026x: cod3026x@04 {
 			gpios = <&gpa0 4 0xf &gpf4 1 0x1>;
-			use-det-gdet-adc-mode;
+			use-det-gdet-adc-mode = <2>;
 			but-zones-list = <&but_zones 226 0 399>, /* send/end */
 				<&but_zones 582 400 470>, /* google */
 				<&but_zones 115 471 655>, /* vol up */
