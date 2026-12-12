@@ -821,10 +821,20 @@ void exynos_wakeup_cp_call(bool early_wakeup)
 #endif
 }
 
-/*
- * In case of non-boot cluster, CPU sequencer should be disabled
- * even each cpu wake up through hotplug in.
- */
+#ifdef CONFIG_SOC_EXYNOS7880
+/* CPU_STARTING runs before store_cpu_topology() on arm64. */
+static bool cluster_has_online_cpu(unsigned int cluster)
+{
+	unsigned int cpu;
+
+	for_each_online_cpu(cpu)
+		if (get_cluster_id(cpu) == cluster)
+			return true;
+
+	return false;
+}
+#endif
+
 static int exynos_cpuidle_hotcpu_callback(struct notifier_block *nfb,
 					unsigned long action, void *hcpu)
 {
@@ -832,6 +842,7 @@ static int exynos_cpuidle_hotcpu_callback(struct notifier_block *nfb,
 	int ret = NOTIFY_OK;
 #ifdef CONFIG_SOC_EXYNOS7880
 	unsigned long flags;
+	unsigned int cluster;
 #endif
 
 	switch (action) {
@@ -850,7 +861,25 @@ static int exynos_cpuidle_hotcpu_callback(struct notifier_block *nfb,
 		cpumask_clear_cpu(cpu, &cpu_up_mask);
 		spin_unlock_irqrestore(&c2_lock, flags);
 		break;
-#endif
+	case CPU_STARTING:
+	case CPU_STARTING_FROZEN:
+	case CPU_DYING:
+	case CPU_DYING_FROZEN:
+		if (is_cpu_boot_cluster(cpu))
+			break;
+
+		cluster = get_cluster_id(cpu);
+		spin_lock(&c2_lock);
+		/* The transitioning CPU is offline at both notifications. */
+		if (!cluster_has_online_cpu(cluster)) {
+			if ((action & ~CPU_TASKS_FROZEN) == CPU_STARTING)
+				exynos_cpu.cluster_up(cluster);
+			else
+				exynos_cpu.cluster_down(cluster);
+		}
+		spin_unlock(&c2_lock);
+		break;
+#else
 	case CPU_STARTING:
 	case CPU_STARTING_FROZEN:
 		spin_lock(&c2_lock);
@@ -860,6 +889,7 @@ static int exynos_cpuidle_hotcpu_callback(struct notifier_block *nfb,
 
 		spin_unlock(&c2_lock);
 		break;
+#endif
 	}
 
 	return ret;
