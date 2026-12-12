@@ -925,6 +925,11 @@ static int s2mu004_set_power_role(void *_data, int val)
 		return(-1);
 
 	pdic_data->power_role = val;
+#ifdef CONFIG_TYPEC
+	pdic_data->typec_power_role = val == USBPD_SOURCE ?
+		TYPEC_SOURCE : TYPEC_SINK;
+	typec_set_pwr_role(pdic_data->port, pdic_data->typec_power_role);
+#endif
 	return 0;
 }
 
@@ -1981,6 +1986,9 @@ static void s2mu004_usbpd_check_host(struct s2mu004_usbpd_data *pdic_data,
 		pdic_data->is_host = HOST_ON;
 #if defined(CONFIG_DUAL_ROLE_USB_INTF)
 		pdic_data->power_role_dual = DUAL_ROLE_PROP_PR_SRC;
+#elif defined(CONFIG_TYPEC)
+		pdic_data->typec_power_role = TYPEC_SOURCE;
+		typec_set_pwr_role(pdic_data->port, TYPEC_SOURCE);
 #endif
 #if defined(CONFIG_USB_HOST_NOTIFY)
 		send_otg_notify(o_notify, NOTIFY_EVENT_POWER_SOURCE, 1);
