@@ -33,7 +33,9 @@
 #include <linux/regulator/consumer.h>
 #include <linux/workqueue.h>
 #include <linux/of_gpio.h>
-#if defined(CONFIG_TYPEC)
+#if defined(CONFIG_TYPEC) && \
+	!(defined(CONFIG_SOC_EXYNOS7880) && defined(CONFIG_CCIC_S2MU004))
+#define DWC3_EXYNOS_TYPEC
 #include <linux/usb/typec.h>
 #endif
 
@@ -73,7 +75,7 @@ struct dwc3_exynos_drvdata {
 	int ip_type;
 };
 
-#if defined(CONFIG_TYPEC)
+#ifdef DWC3_EXYNOS_TYPEC
 struct intf_typec {
 	/* struct mutex lock; */ /* device lock */
 	struct device *dev;
@@ -98,7 +100,7 @@ struct dwc3_exynos {
 
 	struct dwc3_exynos_rsw	rsw;
 	const struct dwc3_exynos_drvdata *drv_data;
-#if defined(CONFIG_TYPEC)
+#ifdef DWC3_EXYNOS_TYPEC
 	struct intf_typec	*typec;
 #endif
 
@@ -681,7 +683,7 @@ static int dwc3_exynos_probe(struct platform_device *pdev)
 	struct device		*dev = &pdev->dev;
 	struct device_node	*node = dev->of_node;
 	int			ret;
-#if defined(CONFIG_TYPEC)
+#ifdef DWC3_EXYNOS_TYPEC
 	struct intf_typec	*typec;
 #endif
 
@@ -782,7 +784,7 @@ static int dwc3_exynos_probe(struct platform_device *pdev)
 		goto err5;
 	}
 
-#if defined(CONFIG_TYPEC)
+#ifdef DWC3_EXYNOS_TYPEC
 		typec = devm_kzalloc(dev, sizeof(*typec), GFP_KERNEL);
 		if (!typec) {
 			ret = -ENOMEM;
@@ -854,7 +856,7 @@ static int dwc3_exynos_remove(struct platform_device *pdev)
 	}
 	dwc3_exynos_clk_unprepare(exynos);
 
-#if defined(CONFIG_TYPEC)
+#ifdef DWC3_EXYNOS_TYPEC
 	typec_unregister_partner(exynos->typec->partner);
 	typec_unregister_port(exynos->typec->port);
 #endif
