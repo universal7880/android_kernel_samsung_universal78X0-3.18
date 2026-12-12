@@ -336,6 +336,10 @@ static int s2m_set_voltage_time_sel(struct regulator_dev *rdev,
 
 	if (old_selector < new_selector)
 		return DIV_ROUND_UP(new_volt - old_volt, ramp_delay);
+#ifdef CONFIG_SOC_EXYNOS7880
+	if (new_selector < old_selector)
+		return DIV_ROUND_UP(old_volt - new_volt, ramp_delay);
+#endif
 
 	return 0;
 }
