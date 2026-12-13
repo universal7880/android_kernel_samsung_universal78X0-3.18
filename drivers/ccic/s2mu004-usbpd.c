@@ -537,11 +537,20 @@ static bool s2mu004_poll_status(void *_data)
 		status_reg_val |= PLUG_DETACH;
 	}
 
-	mutex_lock(&pdic_data->lpm_mutex);
-	if ((intr[4] & S2MU004_REG_INT_STATUS4_PLUG_IRQ) &&
-			!pdic_data->lpm_mode && !pdic_data->is_water_detect)
-		status_reg_val |= PLUG_ATTACH;
-	mutex_unlock(&pdic_data->lpm_mutex);
+	if (intr[4] & S2MU004_REG_INT_STATUS4_PLUG_IRQ) {
+		mutex_lock(&pdic_data->lpm_mutex);
+#ifdef CONFIG_SOC_EXYNOS7880
+		/* MUIC may still be switching the port out of low power. */
+		if (pdic_data->lpm_mode && !pdic_data->is_water_detect) {
+			mutex_unlock(&pdic_data->lpm_mutex);
+			msleep(40);
+			mutex_lock(&pdic_data->lpm_mutex);
+		}
+#endif
+		if (!pdic_data->lpm_mode && !pdic_data->is_water_detect)
+			status_reg_val |= PLUG_ATTACH;
+		mutex_unlock(&pdic_data->lpm_mutex);
+	}
 
 	/* if s2mu004 pdic receive hard reset, it enter default LPM MODE.
 		So should be force to NORMAL MODE */
