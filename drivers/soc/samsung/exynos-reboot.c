@@ -296,6 +296,11 @@ static void exynos_reboot(enum reboot_mode mode, const char *cmd)
 		if (readl(exynos_pmu_base + EXYNOS_PMU_RESET_SEQUENCER_CONFIGURATION) & DFD_EDPCSR_DUMP_EN)
 			mngs_reset_control(0);
 		break;
+#ifdef CONFIG_SOC_EXYNOS7880
+	case EXYNOS7880_SOC_ID:
+		cluster1_reset_control(0);
+		break;
+#endif
 	default:
 		break;
 	}
