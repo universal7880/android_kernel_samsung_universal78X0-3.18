@@ -69,6 +69,7 @@ struct gpio_button_data {
 	bool disabled;
 	bool key_pressed;
 	bool key_state;
+	bool always_wakeup;
 	int key_press_count;
 };
 
@@ -439,7 +440,7 @@ static ssize_t wakeup_enable(struct device *dev,
 		struct gpio_button_data *bdata = &ddata->data[i];
 		if (test_bit(bdata->button->code, bits))
 			bdata->button->wakeup = 1;
-		else
+		else if (!bdata->always_wakeup)
 			bdata->button->wakeup = 0;
 	}
 
@@ -1064,6 +1065,9 @@ static int gpio_keys_probe(struct platform_device *pdev)
 	for (i = 0; i < pdata->nbuttons; i++) {
 		struct gpio_keys_button *button = &pdata->buttons[i];
 		struct gpio_button_data *bdata = &ddata->data[i];
+
+		bdata->always_wakeup = IS_ENABLED(CONFIG_SOC_EXYNOS7880) &&
+			button->wakeup;
 
 		error = gpio_keys_setup_key(pdev, input, bdata, button);
 		if (error)
