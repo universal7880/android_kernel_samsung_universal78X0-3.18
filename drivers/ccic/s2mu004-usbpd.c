@@ -67,7 +67,9 @@ static int s2mu004_usbpd_check_vdm_msg(void *_data, u64 *val);
 static void s2mu004_src(struct i2c_client *i2c);
 static void s2mu004_snk(struct i2c_client *i2c);
 static void s2mu004_assert_rd(void *_data);
+#ifndef CONFIG_SOC_EXYNOS7880
 static void s2mu004_assert_rp(void *_data);
+#endif
 #if (defined(CONFIG_DUAL_ROLE_USB_INTF) || defined(CONFIG_TYPEC))
 static int s2mu004_set_attach(struct s2mu004_usbpd_data *pdic_data, u8 mode);
 static int s2mu004_set_detach(struct s2mu004_usbpd_data *pdic_data, u8 mode);
@@ -468,13 +470,41 @@ static void s2mu004_assert_rd(void *_data)
 		}
 	}
 
+#ifndef CONFIG_SOC_EXYNOS7880
 	/* Ra Setting */
 	s2mu004_usbpd_read_reg(i2c, S2MU004_REG_PLUG_CTRL_RpRd, &val);
 	val = (val & ~S2MU004_REG_PLUG_CTRL_RpRd_MANUAL_MASK) |
 			S2MU004_REG_PLUG_CTRL_RpRd_Rd_Sink_Mode;
 	s2mu004_usbpd_write_reg(i2c, S2MU004_REG_PLUG_CTRL_RpRd, val);
+#endif
 }
 
+#ifdef CONFIG_SOC_EXYNOS7880
+static int s2mu004_swap_update(struct i2c_client *i2c, u8 reg, u8 mask, u8 bits)
+{
+	u8 val;
+	int ret;
+
+	ret = s2mu004_usbpd_read_reg(i2c, reg, &val);
+	if (ret < 0)
+		return ret;
+
+	return s2mu004_usbpd_write_reg(i2c, reg, (val & ~mask) | bits);
+}
+
+/* Caller holds _mutex. Leave the negotiated power and data roles intact. */
+static void s2mu004_finish_pr_swap(struct s2mu004_usbpd_data *pdic_data)
+{
+	if (!pdic_data->is_pr_swap)
+		return;
+
+	s2mu004_swap_update(pdic_data->i2c, S2MU004_REG_PLUG_CTRL_RpRd,
+			    S2MU004_REG_PLUG_CTRL_FSM_MANUAL_EN, 0);
+	s2mu004_swap_update(pdic_data->i2c, S2MU004_REG_PLUG_CTRL_CC12,
+			    S2MU004_REG_PLUG_CTRL_FSM_MANUAL_INPUT_MASK, 0);
+	pdic_data->is_pr_swap = false;
+}
+#else
 static void s2mu004_assert_rp(void *_data)
 {
 	struct usbpd_data *data = (struct usbpd_data *) _data;
@@ -488,6 +518,8 @@ static void s2mu004_assert_rp(void *_data)
 			S2MU004_REG_PLUG_CTRL_RpRd_Rp_Source_Mode;
 	s2mu004_usbpd_write_reg(i2c, S2MU004_REG_PLUG_CTRL_RpRd, val);
 }
+
+#endif
 
 static unsigned s2mu004_get_status(void *_data, unsigned flag)
 {
@@ -921,7 +953,48 @@ static int s2mu004_set_power_role(void *_data, int val)
 {
 	struct usbpd_data *data = (struct usbpd_data *) _data;
 	struct s2mu004_usbpd_data *pdic_data = data->phy_driver_data;
+#ifdef CONFIG_SOC_EXYNOS7880
+	struct i2c_client *i2c = pdic_data->i2c;
+	int ret = 0;
 
+	mutex_lock(&pdic_data->_mutex);
+	if (val == USBPD_DRP) {
+		s2mu004_finish_pr_swap(pdic_data);
+		goto out;
+	}
+	if (pdic_data->detach_valid || data->policy.plug ||
+	    data->policy.rx_hardreset || data->policy.rx_softreset) {
+		ret = -ENOTCONN;
+		goto out;
+	}
+
+	if (val == USBPD_SINK)
+		s2mu004_assert_rd(data);
+	else if (val != USBPD_SOURCE) {
+		ret = -EINVAL;
+		goto out;
+	}
+
+	/* Hold the new CC state until the PS_RDY handshake completes. */
+	pdic_data->is_pr_swap = true;
+	ret = s2mu004_swap_update(i2c, S2MU004_REG_PLUG_CTRL_CC12,
+			S2MU004_REG_PLUG_CTRL_FSM_MANUAL_INPUT_MASK,
+			val == USBPD_SINK ? S2MU004_REG_PLUG_CTRL_FSM_ATTACHED_SNK :
+					    S2MU004_REG_PLUG_CTRL_FSM_ATTACHED_SRC);
+	if (!ret)
+		ret = s2mu004_swap_update(i2c, S2MU004_REG_PLUG_CTRL_RpRd,
+				S2MU004_REG_PLUG_CTRL_FSM_MANUAL_EN,
+				S2MU004_REG_PLUG_CTRL_FSM_MANUAL_EN);
+	if (!ret)
+		ret = s2mu004_swap_update(i2c, S2MU004_REG_PLUG_CTRL_MSG,
+				S2MU004_REG_MSG_POWER_ROLE_MASK,
+				val == USBPD_SINK ? S2MU004_REG_MSG_POWER_ROLE_SINK :
+						    S2MU004_REG_MSG_POWER_ROLE_SOURCE);
+	if (ret) {
+		s2mu004_finish_pr_swap(pdic_data);
+		goto out;
+	}
+#else
 	if (val == USBPD_SINK) {
 #if 1
 		s2mu004_assert_rd(data);
@@ -932,6 +1005,7 @@ static int s2mu004_set_power_role(void *_data, int val)
 		s2mu004_src(pdic_data->i2c);
 	} else
 		return(-1);
+#endif
 
 	pdic_data->power_role = val;
 #ifdef CONFIG_TYPEC
@@ -939,7 +1013,13 @@ static int s2mu004_set_power_role(void *_data, int val)
 		TYPEC_SOURCE : TYPEC_SINK;
 	typec_set_pwr_role(pdic_data->port, pdic_data->typec_power_role);
 #endif
+#ifdef CONFIG_SOC_EXYNOS7880
+out:
+	mutex_unlock(&pdic_data->_mutex);
+	return ret;
+#else
 	return 0;
+#endif
 }
 
 static int s2mu004_get_power_role(void *_data, int *val)
@@ -1859,6 +1939,9 @@ static void s2mu004_usbpd_detach_init(struct s2mu004_usbpd_data *pdic_data,
 
 	s2mu004_usbpd_set_cc_control(pdic_data, USBPD_CC_OFF);
 
+#ifdef CONFIG_SOC_EXYNOS7880
+	s2mu004_finish_pr_swap(pdic_data);
+#endif
 	if (det_type == DET_HARD_RESET) {
 		usbpd_manager_plug_detach(dev, 0);
 		pdic_data->status_reg = 0;
@@ -2184,6 +2267,10 @@ static irqreturn_t s2mu004_irq_thread(int irq, void *data)
 	mutex_lock(&pdic_data->_mutex);
 
 	s2mu004_poll_status(pd_data);
+#ifdef CONFIG_SOC_EXYNOS7880
+	if ((pdic_data->status_reg & MSG_HARDRESET) || pd_data->policy.rx_softreset)
+		s2mu004_finish_pr_swap(pdic_data);
+#endif
 
 	if (s2mu004_get_status(pd_data, MSG_NONE))
 		goto out;
@@ -2227,7 +2314,12 @@ static irqreturn_t s2mu004_irq_thread(int irq, void *data)
 #if defined(CONFIG_SEC_FACTORY)
 skip_detach:
 #endif /* CONFIG_SEC_FACTORY */
+#ifdef CONFIG_SOC_EXYNOS7880
+	/* A CC transition during PR_SWAP is not a new cable. */
+	if (s2mu004_get_status(pd_data, PLUG_ATTACH) && !pdic_data->is_pr_swap) {
+#else
 	if (s2mu004_get_status(pd_data, PLUG_ATTACH)) {
+#endif
 		if (s2mu004_check_port_detect(data) < 0)
 			goto out;
 	}

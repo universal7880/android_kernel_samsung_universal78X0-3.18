@@ -941,7 +941,8 @@ policy_state usbpd_policy_prs_src_snk_assert_rd(struct policy_data *policy)
 {
 	struct usbpd_data *pd_data = policy_to_usbpd(policy);
 
-	pd_data->phy_ops.set_power_role(pd_data, USBPD_SINK);
+	if (pd_data->phy_ops.set_power_role(pd_data, USBPD_SINK) < 0)
+		return PE_SRC_Hard_Reset;
 
 	return PE_PRS_SRC_SNK_Wait_Source_on;
 }
@@ -949,15 +950,23 @@ policy_state usbpd_policy_prs_src_snk_assert_rd(struct policy_data *policy)
 policy_state usbpd_policy_prs_src_snk_wait_source_on(struct policy_data *policy)
 {
 	struct usbpd_data *pd_data = policy_to_usbpd(policy);
+	int data_role = USBPD_DFP;
 
 	dev_info(pd_data->dev, "%s\n", __func__);
 
+#ifdef CONFIG_SOC_EXYNOS7880
+	pd_data->phy_ops.get_data_role(pd_data, &data_role);
+#endif
 	if (usbpd_send_ctrl_msg(pd_data, &policy->tx_msg_header,
-				USBPD_PS_RDY, USBPD_DFP, USBPD_SINK)) {
+				USBPD_PS_RDY, data_role, USBPD_SINK)) {
 		pd_data->policy.state = PE_PRS_SRC_SNK_Wait_Source_on;
 		if (usbpd_wait_msg(pd_data, MSG_PSRDY, tPSSourceOn)) {
 			pd_data->counter.swap_hard_reset_counter = 0;
 			dev_info(pd_data->dev, "got PSRDY.\n");
+#ifdef CONFIG_SOC_EXYNOS7880
+			msleep(10);
+			pd_data->phy_ops.set_power_role(pd_data, USBPD_DRP);
+#endif
 			return PE_SNK_Startup;
 		} else {
 			if (policy->abnormal_state)
@@ -965,9 +974,14 @@ policy_state usbpd_policy_prs_src_snk_wait_source_on(struct policy_data *policy)
 			goto hard_reset;
 		}
 	}
+#ifndef CONFIG_SOC_EXYNOS7880
 	return PE_PRS_SRC_SNK_Wait_Source_on;
+#endif
 
 hard_reset:
+#ifdef CONFIG_SOC_EXYNOS7880
+	pd_data->phy_ops.set_power_role(pd_data, USBPD_DRP);
+#endif
 	if (pd_data->counter.swap_hard_reset_counter > USBPD_nHardResetCount)
 		return Error_Recovery;
 
@@ -1064,7 +1078,8 @@ policy_state usbpd_policy_prs_snk_src_assert_rp(struct policy_data *policy)
 
 	dev_info(pd_data->dev, "%s\n", __func__);
 
-	pd_data->phy_ops.set_power_role(pd_data, USBPD_SOURCE);
+	if (pd_data->phy_ops.set_power_role(pd_data, USBPD_SOURCE) < 0)
+		return PE_SNK_Hard_Reset;
 
 	return PE_PRS_SNK_SRC_Source_on;
 }
@@ -1072,6 +1087,7 @@ policy_state usbpd_policy_prs_snk_src_assert_rp(struct policy_data *policy)
 policy_state usbpd_policy_prs_snk_src_source_on(struct policy_data *policy)
 {
 	struct usbpd_data *pd_data = policy_to_usbpd(policy);
+	int data_role = USBPD_DFP;
 
 	dev_info(pd_data->dev, "%s\n", __func__);
 
@@ -1079,12 +1095,23 @@ policy_state usbpd_policy_prs_snk_src_source_on(struct policy_data *policy)
 
 	msleep(150);
 
+#ifdef CONFIG_SOC_EXYNOS7880
+	pd_data->phy_ops.get_data_role(pd_data, &data_role);
+#endif
 	if (usbpd_send_ctrl_msg(pd_data, &policy->tx_msg_header,
-				USBPD_PS_RDY, USBPD_DFP, USBPD_SOURCE)) {
+				USBPD_PS_RDY, data_role, USBPD_SOURCE)) {
 		msleep(tSwapSourceStart); /* 20ms */
+#ifdef CONFIG_SOC_EXYNOS7880
+		pd_data->phy_ops.set_power_role(pd_data, USBPD_DRP);
+#endif
 		return PE_SRC_Startup;
 	}
+#ifdef CONFIG_SOC_EXYNOS7880
+	pd_data->phy_ops.set_power_role(pd_data, USBPD_DRP);
+	return PE_SRC_Hard_Reset;
+#else
 	return PE_PRS_SNK_SRC_Source_on;
+#endif
 }
 
 policy_state usbpd_policy_vcs_evaluate_swap(struct policy_data *policy)

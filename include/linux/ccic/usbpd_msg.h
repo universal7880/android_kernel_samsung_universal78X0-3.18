@@ -195,6 +195,9 @@ enum usbpd_port_data_role {
 enum usbpd_port_power_role {
 	USBPD_SINK,
 	USBPD_SOURCE,
+#ifdef CONFIG_SOC_EXYNOS7880
+	USBPD_DRP, /* Release manual CC control without changing the PD role. */
+#endif
 };
 
 enum usbpd_port_vconn_role {

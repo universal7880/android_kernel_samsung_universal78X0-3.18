@@ -504,6 +504,9 @@ struct s2mu004_usbpd_data {
 	u64 status_reg;
 	bool lpm_mode;
 	bool detach_valid;
+#ifdef CONFIG_SOC_EXYNOS7880
+	bool is_pr_swap;
+#endif
 	bool is_factory_mode;
 	bool is_water_detect;
 	bool is_muic_water_detect;
