@@ -957,53 +957,35 @@ int mms_fw_update_from_kernel(struct mms_ts_info *info, bool force)
 {
 	const char *fw_name = info->dtdata->fw_name;
 	const struct firmware *fw;
-	int retires = 3;
+	bool irq_ready = info->irq >= 0;
+	int retries = 3;
 	int ret;
 
-	tsp_debug_info(true, &info->client->dev, "%s [START]\n", __func__);
-
-	//Disable IRQ
 	mutex_lock(&info->lock);
-	disable_irq(info->client->irq);
-	mms_clear_input(info);
-
-	//Get firmware
-	request_firmware(&fw, fw_name, &info->client->dev);
-
-	if (!fw) {
-		tsp_debug_err(true, &info->client->dev, "%s [ERROR] request_firmware\n", __func__);
-		goto ERROR;
+	if (irq_ready) {
+		disable_irq(info->irq);
+		mms_clear_input(info);
 	}
 
-	//Update fw
+	info->fw_erase_attempted = false;
+	ret = request_firmware(&fw, fw_name, &info->client->dev);
+	if (ret)
+		goto out;
+
 	do {
 		ret = mms_flash_fw(info, fw->data, fw->size, force, true);
-		if (ret >= fw_err_none) {
+		if (ret >= fw_err_none ||
+		    (info->init && !force && info->fw_erase_attempted))
 			break;
-		}
-	} while (--retires);
-
-	if (!retires) {
-		tsp_debug_err(true, &info->client->dev, "%s [ERROR] mms_flash_fw failed\n", __func__);
-		ret = -1;
-	}
+	} while (--retries);
 
 	release_firmware(fw);
-
-	//Enable IRQ
-	enable_irq(info->client->irq);
+out:
+	if (irq_ready)
+		enable_irq(info->irq);
 	mutex_unlock(&info->lock);
 
-	if (ret < 0) {
-		goto ERROR;
-	}
-
-	tsp_debug_info(true, &info->client->dev, "%s [DONE]\n", __func__);
-	return 0;
-
-ERROR:
-	tsp_debug_err(true, &info->client->dev, "%s [ERROR]\n", __func__);
-	return -1;
+	return ret < 0 ? ret : 0;
 }
 
 /**
@@ -1206,20 +1188,21 @@ static int mms_init_config(struct mms_ts_info *info)
 	/* read product name */
 	wbuf[0] = MIP_R0_INFO;
 	wbuf[1] = MIP_R1_INFO_PRODUCT_NAME;
-	mms_i2c_read(info, wbuf, 2, rbuf, 16);
+	if (mms_i2c_read(info, wbuf, 2, rbuf, 16))
+		return -EIO;
 	memcpy(info->product_name, rbuf, 16);
 	tsp_debug_info(true, &info->client->dev, "%s - product_name[%s]\n",
 		__func__, info->product_name);
 
 	/* read fw version */
-	mms_get_fw_version(info, rbuf);
+	if (mms_get_fw_version(info, rbuf))
+		return -EIO;
 
 	/* read fw build date */
 	wbuf[0] = MIP_R0_INFO;
 	wbuf[1] = MIP_R1_INFO_BUILD_DATE;
-	mms_i2c_read(info, wbuf, 2, rbuf, 4);
-
-	if (!strncmp(rbuf, "", 4))
+	if (mms_i2c_read(info, wbuf, 2, rbuf, 4) ||
+	    !strncmp(rbuf, "", 4))
 		memcpy(rbuf, tmp, 4);
 
 	info->fw_year = (rbuf[0] << 8) | (rbuf[1]);
@@ -1232,7 +1215,8 @@ static int mms_init_config(struct mms_ts_info *info)
 	/* read checksum */
 	wbuf[0] = MIP_R0_INFO;
 	wbuf[1] = MIP_R1_INFO_CHECKSUM_PRECALC;
-	mms_i2c_read(info, wbuf, 2, rbuf, 4);
+	if (mms_i2c_read(info, wbuf, 2, rbuf, 4))
+		memset(rbuf, 0, 4);
 
 	info->pre_chksum = (rbuf[0] << 8) | (rbuf[1]);
 	info->rt_chksum = (rbuf[2] << 8) | (rbuf[3]);
@@ -1244,10 +1228,13 @@ static int mms_init_config(struct mms_ts_info *info)
 	/* Set resolution using chip info */
 	wbuf[0] = MIP_R0_INFO;
 	wbuf[1] = MIP_R1_INFO_RESOLUTION_X;
-	mms_i2c_read(info, wbuf, 2, rbuf, 7);
+	if (mms_i2c_read(info, wbuf, 2, rbuf, 7))
+		return -EIO;
 
 	info->max_x = (rbuf[0]) | (rbuf[1] << 8);
 	info->max_y = (rbuf[2]) | (rbuf[3] << 8);
+	if (!info->max_x || !info->max_y)
+		return -EINVAL;
 	tsp_debug_info(true, &info->client->dev, "%s - max_x[%d] max_y[%d]\n",
 		__func__, info->max_x, info->max_y);
 
@@ -1370,25 +1357,31 @@ static int mms_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	input_set_drvdata(input_dev, info);
 	i2c_set_clientdata(client, info);
 
-	ret = input_register_device(input_dev);
-	if (ret) {
-		tsp_debug_err(true, &client->dev, "%s [ERROR] input_register_device\n", __func__);
-		ret = -EIO;
-		goto err_input_register_device;
-	}
-
-	mms_power_control(info, 1);
+	ret = mms_power_control(info, 1);
+	if (ret)
+		goto err_power_off;
 
 #if MMS_USE_AUTO_FW_UPDATE
 	ret = mms_fw_update_from_kernel(info, false);
-	if(ret){
-		tsp_debug_err(true, &client->dev, "%s [ERROR] mms_fw_update_from_kernel\n", __func__);
-		goto err_fw_update;
+	if (ret) {
+		if (info->fw_erase_attempted) {
+			dev_err(&client->dev, "Firmware update failed after erase attempt: %d\n",
+				ret);
+			goto err_power_off;
+		}
+		dev_warn(&client->dev, "Firmware update failed before erase: %d; checking existing firmware\n",
+			 ret);
 	}
 #endif
 
-	mms_init_config(info);
+	ret = mms_init_config(info);
+	if (ret)
+		goto err_power_off;
 	mms_config_input(info);
+
+	ret = input_register_device(input_dev);
+	if (ret)
+		goto err_power_off;
 
 #ifdef USE_TSP_TA_CALLBACKS
 	info->register_cb = mms_register_callback;
@@ -1510,11 +1503,10 @@ err_test_dev_create:
 	mms_disable(info);
 	free_irq(info->irq, info);
 err_request_irq:
-err_fw_update:
-	mms_power_control(info, 0);
 	input_unregister_device(info->input_dev);
 	info->input_dev = NULL;
-err_input_register_device:
+err_power_off:
+	mms_power_control(info, 0);
 err_platform_data:
 #if MMS_USE_DEVICETREE
 err_devm_alloc:

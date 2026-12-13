@@ -240,6 +240,7 @@ struct mms_ts_info {
 	int irq;
 	bool	 enabled;
 	bool init;
+	bool fw_erase_attempted;
 	char *fw_name;
 
 	u8 product_name[16];

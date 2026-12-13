@@ -295,6 +295,12 @@ int mms_flash_fw(struct mms_ts_info *info, const u8 *fw_data,
 		tsp_debug_err(true, &client->dev,
 			"%s [ERROR] cannot read chip firmware version\n",__func__);
 
+		/* Automatic updates require a readable installed version. */
+		if (info->init && !force) {
+			nRet = -EIO;
+			goto EXIT;
+		}
+
 		memset(ver_chip, 0xFFFF, sizeof(ver_chip));
 		tsp_debug_dbg(true, &client->dev,
 			"%s - Chip firmware version is set to [0xFFFF]\n", __func__);
@@ -411,17 +417,18 @@ int mms_flash_fw(struct mms_ts_info *info, const u8 *fw_data,
 	nOffset = nStartAddr + nWriteLength - ISC_PAGE_SIZE;
 	nTransferLength = ISC_PAGE_SIZE;
 
+	info->fw_erase_attempted = true;
+
 	//Erase first page
 	tsp_debug_info(true, &client->dev, "%s - Erase first page : Offset[0x%04X]\n",
 				__func__, offsetStart);
 	retires = 3;
 	while (retires--) {
 		nRet = mms_isc_erase_page(info, offsetStart);
-		if (nRet == 0) {
+		if (!nRet || (info->init && !force))
 			break;
-		}
 	}
-	if (retires < 0) {
+	if (nRet) {
 		tsp_debug_err(true, &client->dev, "%s [ERROR] clear first page failed\n", __func__);
 		goto ERROR;
 	}
@@ -441,7 +448,8 @@ int mms_flash_fw(struct mms_ts_info *info, const u8 *fw_data,
 		}
 
 		//Verify (read and compare)
-		if (mms_isc_read_page(info, nOffset, cpydata)) {
+		nRet = mms_isc_read_page(info, nOffset, cpydata);
+		if (nRet) {
 			tsp_debug_err(true, &client->dev, "%s [ERROR] mms_isc_read_page\n", __func__);
 			goto ERROR;
 		}
