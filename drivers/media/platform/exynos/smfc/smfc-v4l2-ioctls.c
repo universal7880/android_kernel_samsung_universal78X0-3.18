@@ -323,8 +323,11 @@ static int smfc_s_ctrl(struct v4l2_ctrl *ctrl)
 		ctx->quality_factor = 0;
 		break;
 	case V4L2_CID_JPEG_MAX_PERF:
+		if (!pm_qos_request_active(&ctx->smfc->qosreq_int))
+			break;
+
 		/* set the dvfs level of clock for jpeg */
-		if(ctrl->val != 0)
+		if (ctrl->val != 0)
 			pm_qos_update_request(&ctx->smfc->qosreq_int,
 					ctx->smfc->qosreq_int_level);
 		else

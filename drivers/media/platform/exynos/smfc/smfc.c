@@ -939,7 +939,8 @@ static int exynos_smfc_remove(struct platform_device *pdev)
 {
 	struct smfc_dev *smfc = platform_get_drvdata(pdev);
 
-	pm_qos_remove_request(&smfc->qosreq_int);
+	if (pm_qos_request_active(&smfc->qosreq_int))
+		pm_qos_remove_request(&smfc->qosreq_int);
 	vb2_ion_destroy_context(smfc->vb2_alloc_ctx);
 	smfc_deinit_clock(smfc);
 
