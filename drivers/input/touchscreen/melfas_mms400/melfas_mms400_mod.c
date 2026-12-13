@@ -17,91 +17,107 @@ static bool ta_connected = 0;
 /**
  * Control power supply
  */
-int mms_power_control(struct mms_ts_info *info, int enable)
+static void mms_put_regulator(void *data)
 {
-	int ret = 0;
-	struct i2c_client *client = info->client;
-	struct regulator *regulator_dvdd = NULL;
-	struct regulator *regulator_avdd = NULL;
-	struct pinctrl_state *pinctrl_state;
-	static bool on;
+	regulator_put(data);
+}
 
-	tsp_debug_info(true, &info->client->dev, "%s [START %s] \n",
-			__func__, enable? "on":"off");
+static struct regulator *mms_get_regulator(struct device *dev, const char *name)
+{
+	struct regulator *reg;
+	int ret;
 
-	if (on == enable) {
-		tsp_debug_err(true, &client->dev, "%s : TSP power already %s\n",
-			__func__,(on)?"on":"off");
-		return ret;
+	reg = regulator_get(NULL, name);
+	if (IS_ERR(reg))
+		return reg;
+
+	ret = devm_add_action(dev, mms_put_regulator, reg);
+	if (ret) {
+		regulator_put(reg);
+		return ERR_PTR(ret);
 	}
+	return reg;
+}
+
+int mms_init_regulators(struct mms_ts_info *info)
+{
+	struct device *dev = &info->client->dev;
+
+	if (!info->dtdata->gpio_vdd_en)
+		return -EINVAL;
+	info->avdd = mms_get_regulator(dev, info->dtdata->gpio_vdd_en);
+	if (IS_ERR(info->avdd))
+		return PTR_ERR(info->avdd);
 
 	if (info->dtdata->gpio_io_en) {
-		regulator_dvdd = regulator_get(NULL, info->dtdata->gpio_io_en);
-		if (IS_ERR_OR_NULL(regulator_dvdd)) {
-				tsp_debug_err(true, &client->dev,"%s: Failed to get %s regulator.\n",
-				 __func__, info->dtdata->gpio_io_en);
-			ret = PTR_ERR(regulator_dvdd);
-			goto out;
-		}
+		info->dvdd = mms_get_regulator(dev, info->dtdata->gpio_io_en);
+		if (IS_ERR(info->dvdd))
+			return PTR_ERR(info->dvdd);
 	}
 
-	regulator_avdd = regulator_get(NULL, info->dtdata->gpio_vdd_en);
-	if (IS_ERR_OR_NULL(regulator_avdd)) {
-		tsp_debug_err(true, &client->dev,"%s: Failed to get %s regulator.\n",
-			 __func__, info->dtdata->gpio_vdd_en);
-		ret = PTR_ERR(regulator_avdd);
-		goto out;
-	}
+	return 0;
+}
+
+int mms_power_control(struct mms_ts_info *info, int enable)
+{
+	struct pinctrl_state *state;
+	bool enabled_avdd = false, enabled_dvdd = false;
+	int ret;
 
 	if (enable) {
-		ret = regulator_enable(regulator_avdd);
-		if (ret) {
-			tsp_debug_err(true, &client->dev, "%s: Failed to enable avdd: %d\n", __func__, ret);
-			goto out;
+		if (info->pins_active)
+			return 0;
+		if (!info->avdd_enabled) {
+			ret = regulator_enable(info->avdd);
+			if (ret)
+				return ret;
+			info->avdd_enabled = true;
+			enabled_avdd = true;
 		}
-		if (info->dtdata->gpio_io_en) {
-			ret = regulator_enable(regulator_dvdd);
-			if (ret) {
-					tsp_debug_err(true, &client->dev,"%s: Failed to enable vdd: %d\n", __func__, ret);
-				goto out;
-			}
+		if (info->dvdd && !info->dvdd_enabled) {
+			ret = regulator_enable(info->dvdd);
+			if (ret)
+				goto rollback;
+			info->dvdd_enabled = true;
+			enabled_dvdd = true;
 		}
-		pinctrl_state = pinctrl_lookup_state(info->pinctrl, "on_state");
 	} else {
-		if (info->dtdata->gpio_io_en) {
-			if (regulator_is_enabled(regulator_dvdd))
-				regulator_disable(regulator_dvdd);
+		info->pins_active = false;
+		if (!info->avdd_enabled && !info->dvdd_enabled)
+			return 0;
+		if (info->dvdd_enabled) {
+			ret = regulator_disable(info->dvdd);
+			if (ret)
+				return ret;
+			info->dvdd_enabled = false;
 		}
-		if (regulator_is_enabled(regulator_avdd))
-			regulator_disable(regulator_avdd);
-
-		pinctrl_state = pinctrl_lookup_state(info->pinctrl, "off_state");
+		if (info->avdd_enabled) {
+			ret = regulator_disable(info->avdd);
+			if (ret)
+				return ret;
+			info->avdd_enabled = false;
+		}
 	}
 
-	if (IS_ERR_OR_NULL(pinctrl_state)) {
-		tsp_debug_err(true, &client->dev,"%s: Failed to lookup pinctrl.\n", __func__);
-	} else {
-		ret = pinctrl_select_state(info->pinctrl, pinctrl_state);
+	state = pinctrl_lookup_state(info->pinctrl,
+				    enable ? "on_state" : "off_state");
+	/* Some board variants do not provide optional pinctrl states. */
+	ret = IS_ERR(state) ? 0 : pinctrl_select_state(info->pinctrl, state);
+	if (enable) {
 		if (ret)
-			tsp_debug_err(true, &client->dev, "%s: Failed to configure pinctrl.\n", __func__);
-	}
-
-	on = enable;
-out:
-	if (info->dtdata->gpio_io_en && !IS_ERR_OR_NULL(regulator_dvdd)) {
-		regulator_put(regulator_dvdd);
-	}
-	if (!IS_ERR_OR_NULL(regulator_avdd)) {
-		regulator_put(regulator_avdd);
-	}
-
-	if (!enable)
-		usleep_range(10 * 1000, 11 * 1000);
-	else
+			goto rollback;
 		msleep(50);
+		info->pins_active = true;
+	} else {
+		usleep_range(10000, 11000);
+	}
+	return ret;
 
-	tsp_debug_info(true, &info->client->dev, "%s [DONE %s] \n",
-			__func__, enable? "on":"off");
+rollback:
+	if (enabled_dvdd && !regulator_disable(info->dvdd))
+		info->dvdd_enabled = false;
+	if (enabled_avdd && !info->dvdd_enabled && !regulator_disable(info->avdd))
+		info->avdd_enabled = false;
 	return ret;
 }
 

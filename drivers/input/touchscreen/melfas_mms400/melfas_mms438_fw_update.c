@@ -287,8 +287,9 @@ int mms_flash_fw(struct mms_ts_info *info, const u8 *fw_data,
 	while (retires--) {
 		if (!mms_get_fw_version_u16(info, ver_chip))
 			break;
-		else
-			mms_reboot(info);
+		nRet = mms_reboot(info);
+		if (nRet)
+			goto EXIT;
 	}
 
 	if (retires < 0) {
@@ -478,7 +479,9 @@ int mms_flash_fw(struct mms_ts_info *info, const u8 *fw_data,
 	}
 
 	//Reboot chip
-	mms_reboot(info);
+	nRet = mms_reboot(info);
+	if (nRet)
+		goto ERROR;
 
 	//Check chip firmware version
 	if (mms_get_fw_version_u16(info, ver_chip)) {

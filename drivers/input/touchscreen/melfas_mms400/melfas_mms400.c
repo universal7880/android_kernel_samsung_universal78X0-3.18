@@ -21,6 +21,7 @@ struct wake_lock mms_wake_lock;
 
 #ifdef CONFIG_TRUSTONIC_TRUSTED_UI
 extern int tui_force_close(uint32_t arg);
+static DEFINE_SPINLOCK(tui_tsp_lock);
 #ifdef CONFIG_SOC_EXYNOS7880
 static struct mms_ts_info *tui_tsp_info;
 #else
@@ -32,22 +33,27 @@ struct mms_ts_info *tui_tsp_info;
  *
  * Caution : IRQ must be disabled before mms_reboot and enabled after mms_reboot.
  */
-void mms_reboot(struct mms_ts_info *info)
+int mms_reboot(struct mms_ts_info *info)
 {
 	struct i2c_adapter *adapter = to_i2c_adapter(info->client->dev.parent);
+	int ret;
 
 	tsp_debug_dbg(true, &info->client->dev, "%s [START]\n", __func__);
 
 	i2c_lock_adapter(adapter);
 
-	mms_power_control(info, 0);
-	mms_power_control(info, 1);
+	ret = mms_power_control(info, 0);
+	if (!ret)
+		ret = mms_power_control(info, 1);
 
 	i2c_unlock_adapter(adapter);
+	if (ret)
+		return ret;
 
 	msleep(30);
 
 	tsp_debug_info(true, &info->client->dev, "%s [DONE]\n", __func__);
+	return 0;
 }
 
 /**
@@ -213,6 +219,7 @@ DONE:
  */
 int mms_enable(struct mms_ts_info *info)
 {
+	int ret;
 #ifdef COVER_MODE
 	u8 wbuf[4];
 #endif
@@ -226,8 +233,13 @@ int mms_enable(struct mms_ts_info *info)
 
 	mutex_lock(&info->lock);
 
-	if (!info->init)
-		mms_power_control(info, 1);
+	if (!info->init) {
+		ret = mms_power_control(info, 1);
+		if (ret) {
+			mutex_unlock(&info->lock);
+			return ret;
+		}
+	}
 
 	enable_irq(info->client->irq);
 	info->enabled = true;
@@ -293,6 +305,7 @@ int mms_disable(struct mms_ts_info *info)
 static int mms_input_open(struct input_dev *dev)
 {
 	struct mms_ts_info *info = input_get_drvdata(dev);
+	int ret;
 
 	if (!info->init) {
 		input_info(true, &info->client->dev, "%s %s\n",
@@ -316,14 +329,22 @@ static int mms_input_open(struct input_dev *dev)
 				disable_irq_wake(info->client->irq);
 
 			disable_irq(info->client->irq);
-			mms_reboot(info);
+			ret = mms_reboot(info);
+			if (ret) {
+				info->enabled = false;
+				info->ic_status = PWR_OFF;
+				mms_power_control(info, 0);
+				return ret;
+			}
 			enable_irq(info->client->irq);
 #ifdef CONFIG_VBUS_NOTIFIER
 			if (info->ta_stsatus)
 				mms_charger_attached(info, true);
 #endif
 		} else {
-			mms_enable(info);
+			ret = mms_enable(info);
+			if (ret)
+				return ret;
 		}
 		info->ic_status = PWR_ON;
 #if defined(MELFAS_GHOST_TOUCH_AUTO_DETECT)
@@ -341,6 +362,9 @@ static int mms_input_open(struct input_dev *dev)
 static void mms_input_close(struct input_dev *dev)
 {
 	struct mms_ts_info *info = input_get_drvdata(dev);
+
+	if (info->init)
+		return;
 
 #ifdef CONFIG_SOC_EXYNOS7880
 	/* Display blanking and input disable may request the same transition. */
@@ -1338,9 +1362,9 @@ static int mms_probe(struct i2c_client *client, const struct i2c_device_id *id)
 		goto err_platform_data;
 	}
 
-#ifdef CONFIG_TRUSTONIC_TRUSTED_UI
-	tui_tsp_info = info;
-#endif
+	ret = mms_init_regulators(info);
+	if (ret)
+		goto err_platform_data;
 
 	snprintf(info->phys, sizeof(info->phys), "%s/input0", dev_name(&client->dev));
 	input_dev->name = "sec_touchscreen";
@@ -1389,10 +1413,6 @@ static int mms_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	if (info->register_cb)
 		info->register_cb(&info->callbacks);
 #endif
-#ifdef CONFIG_VBUS_NOTIFIER
-	vbus_notifier_register(&info->vbus_nb, mms_vbus_notification,
-				VBUS_NOTIFY_DEV_CHARGER);
-#endif
 
 	ret = request_threaded_irq(client->irq, NULL, mms_interrupt,
 			IRQF_TRIGGER_LOW | IRQF_ONESHOT, MMS_DEVICE_NAME, info);
@@ -1409,11 +1429,6 @@ static int mms_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	wake_lock_init(&mms_wake_lock, WAKE_LOCK_SUSPEND, "mms_wake_lock");
 #endif
 
-#ifdef CONFIG_TRUSTONIC_TRUSTED_UI
-	trustedui_set_tsp_irq(info->irq);
-	dev_err(&client->dev, "%s[%d] called!\n",
-		__func__, info->irq);
-#endif
 
 	mms_enable(info);
 
@@ -1469,8 +1484,22 @@ static int mms_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	info->data_first_update = true;
 #endif
 	device_init_wakeup(&client->dev, true);
-	info->init = false;
 	info->ic_status = PWR_ON;
+	info->init = false;
+#ifdef CONFIG_TRUSTONIC_TRUSTED_UI
+	trustedui_set_tsp_irq(info->irq);
+	spin_lock_irq(&tui_tsp_lock);
+	tui_tsp_info = info;
+	spin_unlock_irq(&tui_tsp_lock);
+#endif
+#ifdef CONFIG_VBUS_NOTIFIER
+	ret = vbus_notifier_register(&info->vbus_nb, mms_vbus_notification,
+				    VBUS_NOTIFY_DEV_CHARGER);
+	if (!ret)
+		info->vbus_registered = true;
+	else
+		dev_warn(&client->dev, "VBUS notifier registration failed: %d\n", ret);
+#endif
 	tsp_debug_info(true, &client->dev,
 		"MELFAS " CHIP_NAME " Touchscreen is initialized successfully\n");
 #if defined(CONFIG_SOC_EXYNOS7880) && defined(CONFIG_FB)
@@ -1528,8 +1557,12 @@ void melfas_trustedui_mode_on(void)
 void trustedui_mode_on(void)
 #endif
 {
-	dev_err(&tui_tsp_info->client->dev, "%s, release all finger..\n",	__func__);
-	mms_clear_input(tui_tsp_info);
+	unsigned long flags;
+
+	spin_lock_irqsave(&tui_tsp_lock, flags);
+	if (tui_tsp_info)
+		mms_clear_input(tui_tsp_info);
+	spin_unlock_irqrestore(&tui_tsp_lock, flags);
 }
 #endif
 
@@ -1546,9 +1579,20 @@ static int mms_remove(struct i2c_client *client)
 #endif
 
 
-	if (info->irq >= 0) {
-		free_irq(info->irq, info);
-	}
+#ifdef CONFIG_VBUS_NOTIFIER
+	if (info->vbus_registered)
+		vbus_notifier_unregister(&info->vbus_nb);
+#endif
+#ifdef CONFIG_TRUSTONIC_TRUSTED_UI
+	spin_lock_irq(&tui_tsp_lock);
+	if (tui_tsp_info == info)
+		tui_tsp_info = NULL;
+	spin_unlock_irq(&tui_tsp_lock);
+#endif
+
+	mutex_lock(&info->input_dev->mutex);
+	info->init = true;
+	mutex_unlock(&info->input_dev->mutex);
 
 #if MMS_USE_CMD_MODE
 	mms_sysfs_cmd_remove(info);
@@ -1566,6 +1610,14 @@ static int mms_remove(struct i2c_client *client)
 	class_destroy(info->class);
 #endif
 
+	if (info->irq >= 0) {
+		if (info->ic_status >= LPM_RESUME && device_may_wakeup(&client->dev))
+			disable_irq_wake(info->irq);
+		mms_disable(info);
+		free_irq(info->irq, info);
+	}
+	mms_power_control(info, 0);
+	device_init_wakeup(&client->dev, false);
 	input_unregister_device(info->input_dev);
 
 	kfree(info->fw_name);

@@ -241,6 +241,11 @@ struct mms_ts_info {
 	bool	 enabled;
 	bool init;
 	bool fw_erase_attempted;
+	struct regulator *avdd;
+	struct regulator *dvdd;
+	bool avdd_enabled;
+	bool dvdd_enabled;
+	bool pins_active;
 	char *fw_name;
 
 	u8 product_name[16];
@@ -303,6 +308,7 @@ struct mms_ts_info {
 
 #ifdef CONFIG_VBUS_NOTIFIER
 	struct notifier_block vbus_nb;
+	bool vbus_registered;
 	bool ta_stsatus;
 #endif
 
@@ -418,7 +424,7 @@ enum fw_update_errno{
  * Declarations
  */
 //main
-void mms_reboot(struct mms_ts_info *info);
+int mms_reboot(struct mms_ts_info *info);
 int mms_i2c_read(struct mms_ts_info *info, char *write_buf, unsigned int write_len,
 			char *read_buf, unsigned int read_len);
 int mms_i2c_read_next(struct mms_ts_info *info, char *read_buf, int start_idx,
@@ -435,6 +441,7 @@ int mms_fw_update_from_storage(struct mms_ts_info *info, bool force);
 int mms_fw_update_from_ffu(struct mms_ts_info *info, bool force);
 
 //mod
+int mms_init_regulators(struct mms_ts_info *info);
 int mms_power_control(struct mms_ts_info *info, int enable);
 void mms_clear_input(struct mms_ts_info *info);
 void mms_report_input_event(struct mms_ts_info *info, u8 sz, u8 *buf);
