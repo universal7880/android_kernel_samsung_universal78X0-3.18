@@ -755,11 +755,9 @@ const struct snd_soc_dapm_widget universal7880_dapm_widgets[] = {
 };
 
 const struct snd_soc_dapm_route universal7880_dapm_routes[] = {
-	{"DMIC1_PGA", NULL, "MIC1 Bias"},
 	{"MIC1_PGA", NULL, "MIC1 Bias"},
 	{"MIC1 Bias", NULL, "IN1L"},
 
-	{"DMIC2_PGA", NULL, "MIC2 Bias"},
 	{"MIC2_PGA", NULL, "MIC2 Bias"},
 	{"MIC2 Bias", NULL, "IN2L"},
 
