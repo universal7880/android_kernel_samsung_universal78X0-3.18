@@ -12,6 +12,8 @@
 
 //ISC Info
 #define ISC_PAGE_SIZE				128
+#define ISC_MAX_FW_SIZE				0x10000
+#define MMS_FW_SECTION_PAGE_SIZE		1024
 
 //ISC Command
 #define ISC_CMD_ERASE_ALL			{0xFB,0x4A,0x00,0x15,0x00,0x00}
@@ -229,22 +231,17 @@ int mms_flash_fw(struct mms_ts_info *info, const u8 *fw_data,
 				size_t fw_size, bool force, bool section)
 {
 
-	struct mms_bin_hdr *fw_hdr;
-	struct mms_fw_img **img;
+	const struct mms_bin_hdr *fw_hdr;
+	const struct mms_fw_img *img;
 	struct i2c_client *client = info->client;
 	int i;
 	int retires = 3;
 	int nRet;
-	int nStartAddr;
-	int nWriteLength;
-	int nLast;
 	int nOffset;
-	int nTransferLength;
-	int size;
+	size_t size;
+	size_t header_size;
 	u8 *data;
 	u8 *cpydata;
-
-	int offset = sizeof(struct mms_bin_hdr);
 
 	bool update_flag = false;
 	bool update_flags[MMS_FW_MAX_SECT_NUM] = {false, };
@@ -253,34 +250,32 @@ int mms_flash_fw(struct mms_ts_info *info, const u8 *fw_data,
 	u16 ver_file[MMS_FW_MAX_SECT_NUM];
 
 	int offsetStart = 0;
-	u8 initData[ISC_PAGE_SIZE];
-	memset(initData, 0xFF, sizeof(initData));
-
 	tsp_debug_dbg(true, &client->dev, "%s [START]\n", __func__);
 
-	//Read firmware file
-	fw_hdr = (struct mms_bin_hdr *)fw_data;
-	if (fw_hdr->section_num > MMS_FW_MAX_SECT_NUM) {
-		tsp_debug_err(true, &client->dev, "Failed over max section num \n");
-		nRet = -EINVAL;
-		goto err_alloc_img;
-	}
+	if (fw_size < sizeof(*fw_hdr) || !fw_data)
+		goto invalid_fw;
 
-	img = vzalloc(sizeof(*img) * fw_hdr->section_num);
-	if (!img) {
-		tsp_debug_err(true, &client->dev, "Failed to img allocate memory\n");
-		nRet = -ENOMEM;
-		goto err_alloc_img;
-	}
+	fw_hdr = (const struct mms_bin_hdr *)fw_data;
+	if (!fw_hdr->section_num || fw_hdr->section_num > MMS_FW_MAX_SECT_NUM ||
+	    memcmp(CHIP_FW_CODE, &fw_hdr->tag[4], 4))
+		goto invalid_fw;
 
+	header_size = sizeof(*fw_hdr) + fw_hdr->section_num * sizeof(*img);
+	if (fw_hdr->binary_offset < header_size ||
+	    fw_hdr->binary_offset > fw_size ||
+	    !fw_hdr->binary_length || fw_hdr->binary_length > ISC_MAX_FW_SIZE ||
+	    fw_hdr->binary_length > fw_size - fw_hdr->binary_offset)
+		goto invalid_fw;
 
-	//Check firmware file
-	if (memcmp(CHIP_FW_CODE, &fw_hdr->tag[4], 4)) {
-		tsp_debug_err(true, &client->dev, "%s [ERROR] F/W file is not for %s\n",
-			__func__, CHIP_NAME);
-
-		nRet = fw_err_file_type;
-		goto EXIT;
+	size = ALIGN(fw_hdr->binary_length, ISC_PAGE_SIZE);
+	img = (const struct mms_fw_img *)(fw_data + sizeof(*fw_hdr));
+	for (i = 0; i < fw_hdr->section_num; i++) {
+		if (img[i].offset > fw_hdr->binary_length ||
+		    img[i].length > fw_hdr->binary_length - img[i].offset ||
+		    img[i].start_page > img[i].end_page ||
+		    img[i].start_page * MMS_FW_SECTION_PAGE_SIZE >= size ||
+		    img[i].end_page > DIV_ROUND_UP(size, MMS_FW_SECTION_PAGE_SIZE))
+			goto invalid_fw;
 	}
 
 	//Check chip firmware version
@@ -316,15 +311,14 @@ int mms_flash_fw(struct mms_ts_info *info, const u8 *fw_data,
 		"%s - Firmware file info : Sections[%d] Offset[0x%08X] Length[0x%08X]\n",
 		__func__, fw_hdr->section_num, fw_hdr->binary_offset, fw_hdr->binary_length);
 
-	for (i = 0; i < fw_hdr->section_num; i++, offset += sizeof(struct mms_fw_img)) {
-		img[i] = (struct mms_fw_img *)(fw_data + offset);
-		ver_file[i] = img[i]->version;
+	for (i = 0; i < fw_hdr->section_num; i++) {
+		ver_file[i] = img[i].version;
 
 		tsp_debug_dbg(true, &client->dev,
 			"%s - Section info : Section[%d] Version[0x%04X] StartPage[%d]"
 			" EndPage[%d] Offset[0x%08X] Length[0x%08X]\n",
-			__func__, i, img[i]->version, img[i]->start_page,
-			img[i]->end_page,img[i]->offset, img[i]->length);
+			__func__, i, img[i].version, img[i].start_page,
+			img[i].end_page,img[i].offset, img[i].length);
 
 		tsp_debug_err(true, &client->dev,
 			"%s - Section[%d] IC: %04X / BIN: %04X\n",
@@ -344,10 +338,8 @@ int mms_flash_fw(struct mms_ts_info *info, const u8 *fw_data,
 	//Set force update flag
 	if (force == true) {
 		update_flag = true;
-		update_flags[0] = true;
-		update_flags[1] = true;
-		update_flags[2] = true;
-		update_flags[3] = true;
+		for (i = 0; i < fw_hdr->section_num; i++)
+			update_flags[i] = true;
 
 		tsp_debug_info(true, &client->dev, "%s - Force update\n", __func__);
 	}
@@ -363,60 +355,30 @@ int mms_flash_fw(struct mms_ts_info *info, const u8 *fw_data,
 		goto EXIT;
 	}
 
-	//Set start addr offset
-	if (section == true) {
-		if (update_flags[0] == true) {
-			//boot
-			offsetStart = img[0]->start_page;
-		} else if (update_flags[1] == true) {
-			//core
-			offsetStart = img[1]->start_page;
-		} else if (update_flags[2] == true) {
-			//custom
-			offsetStart = img[2]->start_page;
-		} else if (update_flags[3] == true) {
-			//param
-			offsetStart = img[3]->start_page;
+	if (section) {
+		for (i = 0; i < fw_hdr->section_num; i++) {
+			if (update_flags[i]) {
+				offsetStart = img[i].start_page * MMS_FW_SECTION_PAGE_SIZE;
+				break;
+			}
 		}
-	} else
-		offsetStart = 0;
-
-	offsetStart = offsetStart * 1024;
-
-	//Load firmware data
-	data = vzalloc(sizeof(u8) * fw_hdr->binary_length);
-	if (!data) {
-		tsp_debug_err(true, &client->dev, "Failed to data allocate memory\n");
-		nRet = -ENOMEM;
-		goto err_alloc_data;
 	}
-	size = fw_hdr->binary_length;
+
+	data = vmalloc(size);
+	if (!data)
+		return -ENOMEM;
+
 	cpydata = vzalloc(ISC_PAGE_SIZE);
 	if (!cpydata) {
-		tsp_debug_err(true, &client->dev, "Failed to cpydata allocate memory\n");
 		nRet = -ENOMEM;
 		goto err_alloc_cpydata;
 	}
 
-	//Check firmware size
-	if (size % ISC_PAGE_SIZE !=0) {
-		size += ( ISC_PAGE_SIZE - (size % ISC_PAGE_SIZE) );
-	}
-
-	nStartAddr = 0;
-	nWriteLength = size;
-	nLast = nStartAddr + nWriteLength;
-
-	if ((nLast) % 8 != 0) {
-		nRet = fw_err_file_type;
-		tsp_debug_err(true, &client->dev, "%s [ERROR] Firmware size mismatch\n", __func__);
-		goto ERROR;
-	} else
-		memcpy(data,fw_data+fw_hdr->binary_offset,fw_hdr->binary_length);
-
-	//Set address
-	nOffset = nStartAddr + nWriteLength - ISC_PAGE_SIZE;
-	nTransferLength = ISC_PAGE_SIZE;
+	memcpy(data, fw_data + fw_hdr->binary_offset, fw_hdr->binary_length);
+	if (size > fw_hdr->binary_length)
+		memset(data + fw_hdr->binary_length, 0xff,
+		       size - fw_hdr->binary_length);
+	nOffset = size - ISC_PAGE_SIZE;
 
 	info->fw_erase_attempted = true;
 
@@ -442,7 +404,7 @@ int mms_flash_fw(struct mms_ts_info *info, const u8 *fw_data,
 		tsp_debug_dbg(true, &client->dev, "%s - Downloading : Offset[0x%04X]\n", __func__, nOffset);
 
 		//Program (erase and write) a page
-		nRet = mms_isc_program_page(info, nOffset, &data[nOffset], nTransferLength);
+		nRet = mms_isc_program_page(info, nOffset, &data[nOffset], ISC_PAGE_SIZE);
 		if (nRet != 0) {
 			tsp_debug_err(true, &client->dev, "%s [ERROR] isc_program_page\n", __func__);
 			goto ERROR;
@@ -468,7 +430,7 @@ int mms_flash_fw(struct mms_ts_info *info, const u8 *fw_data,
 			goto ERROR;
 		}
 
-		nOffset -= nTransferLength;
+		nOffset -= ISC_PAGE_SIZE;
 	}
 
 	//Exit ISC
@@ -514,9 +476,10 @@ DONE:
 	vfree(cpydata);
 err_alloc_cpydata:
 	vfree(data);
-err_alloc_data:
 EXIT:
-	vfree(img);
-err_alloc_img:
 	return nRet;
+
+invalid_fw:
+	dev_err(&client->dev, "Invalid touchscreen firmware layout\n");
+	return fw_err_file_type;
 }
