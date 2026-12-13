@@ -38,6 +38,7 @@
 #include <linux/sched.h>
 #include <linux/poll.h>
 #include <linux/regulator/consumer.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/ioctl.h>
 #ifdef CONFIG_OF
 #include <linux/of_gpio.h>
@@ -634,6 +635,24 @@ static const struct file_operations spip3_dev_fops = {
 #endif
 };
 
+#ifdef CONFIG_SOC_EXYNOS7880
+static void p3_select_default_pins(struct device *dev)
+{
+	struct pinctrl *pinctrl;
+
+	if (of_property_match_string(dev->of_node, "pinctrl-names",
+				     "ese_default") < 0)
+		return;
+
+	pinctrl = devm_pinctrl_get_select(dev, "ese_default");
+	if (IS_ERR(pinctrl))
+		dev_warn(dev, "Failed to select ese_default: %ld\n",
+			 PTR_ERR(pinctrl));
+	else if (pinctrl)
+		devm_pinctrl_put(pinctrl);
+}
+#endif
+
 static int p3_parse_dt(struct device *dev, struct p3_data *data)
 {
 	struct device_node *np = dev->of_node;
@@ -696,6 +715,10 @@ static int spip3_probe(struct spi_device *spi)
 		P3_ERR_MSG("%s - Failed to parse DT\n", __func__);
 		goto p3_parse_dt_failed;
 	}
+
+#ifdef CONFIG_SOC_EXYNOS7880
+	p3_select_default_pins(&spi->dev);
+#endif
 
 #ifdef CONFIG_ESE_SECURE
 	ret = p3_clk_setup(&spi->dev, data);
