@@ -181,6 +181,16 @@ policy_state usbpd_policy_src_transition_supply(struct policy_data *policy)
 	return PE_SRC_Transition_Supply;
 }
 
+#ifdef CONFIG_SOC_EXYNOS7880
+static bool usbpd_is_dfp(struct usbpd_data *pd_data)
+{
+	int role = USBPD_UFP;
+
+	pd_data->phy_ops.get_data_role(pd_data, &role);
+	return role == USBPD_DFP;
+}
+#endif
+
 policy_state usbpd_policy_src_ready(struct policy_data *policy)
 {
 	struct usbpd_data *pd_data = policy_to_usbpd(policy);
@@ -205,6 +215,13 @@ policy_state usbpd_policy_src_ready(struct policy_data *policy)
 	CHECK_CMD(pd_data, MANAGER_REQ_PR_SWAP, PE_PRS_SRC_SNK_Send_Swap);
 	CHECK_CMD(pd_data, MANAGER_REQ_DR_SWAP, PE_DRS_Evaluate_Send_Port);
 	CHECK_CMD(pd_data, MANAGER_REQ_VCONN_SWAP, PE_VCS_Send_Swap);
+#ifdef CONFIG_SOC_EXYNOS7880
+	/* A power role swap does not imply a change of data role. */
+	if (!usbpd_is_dfp(pd_data)) {
+		CHECK_CMD(pd_data, MANAGER_REQ_VDM_ATTENTION, PE_UFP_VDM_Attention_Request);
+		return PE_SRC_Ready;
+	}
+#endif
 	CHECK_CMD(pd_data, MANAGER_REQ_VDM_DISCOVER_IDENTITY, PE_DFP_VDM_Identity_Request);
 	CHECK_CMD(pd_data, MANAGER_REQ_VDM_DISCOVER_SVID, PE_DFP_VDM_SVIDs_Request);
 	CHECK_CMD(pd_data, MANAGER_REQ_VDM_DISCOVER_MODE, PE_DFP_VDM_Modes_Request);
@@ -213,12 +230,6 @@ policy_state usbpd_policy_src_ready(struct policy_data *policy)
 	CHECK_CMD(pd_data, MANAGER_REQ_VDM_DisplayPort_Configure, PE_DFP_VDM_DisplayPort_Configure);
 	CHECK_CMD(pd_data, MANAGER_REQ_VDM_ATTENTION, PE_UFP_VDM_Attention_Request);
 
-/*	for data role swap test
-	if (usbpd_manager_vdm_request_enabled(pd_data)) {
-		msleep(tDiscoverIdentity);
-		return PE_DRS_Evaluate_Send_Port;
-	}
-*/
 	if (usbpd_manager_vdm_request_enabled(pd_data)) {
 		msleep(tDiscoverIdentity);
 		return PE_DFP_VDM_Identity_Request;
@@ -544,14 +555,17 @@ policy_state usbpd_policy_snk_ready(struct policy_data *policy)
 	CHECK_CMD(pd_data, MANAGER_REQ_PR_SWAP, PE_PRS_SNK_SRC_Send_Swap);
 	CHECK_CMD(pd_data, MANAGER_REQ_DR_SWAP, PE_DRS_Evaluate_Send_Port);
 	CHECK_CMD(pd_data, MANAGER_REQ_VCONN_SWAP, PE_VCS_Send_Swap);
-#if 0 /* disable function that support dp control */
-	CHECK_CMD(pd_data, MANAGER_REQ_VDM_DISCOVER_IDENTITY, PE_DFP_VDM_Identity_Request);
-	CHECK_CMD(pd_data, MANAGER_REQ_VDM_DISCOVER_SVID, PE_DFP_VDM_SVIDs_Request);
-	CHECK_CMD(pd_data, MANAGER_REQ_VDM_DISCOVER_MODE, PE_DFP_VDM_Modes_Request);
-	CHECK_CMD(pd_data, MANAGER_REQ_VDM_ATTENTION, PE_UFP_VDM_Attention_Request);
-	CHECK_CMD(pd_data, MANAGER_REQ_VDM_ENTER_MODE, PE_DFP_VDM_Mode_Entry_Request);
-	CHECK_CMD(pd_data, MANAGER_REQ_VDM_STATUS_UPDATE, PE_DFP_VDM_Status_Update);
-	CHECK_CMD(pd_data, MANAGER_REQ_VDM_DisplayPort_Configure, PE_DFP_VDM_DisplayPort_Configure);
+#ifdef CONFIG_SOC_EXYNOS7880
+	if (usbpd_is_dfp(pd_data)) {
+		CHECK_CMD(pd_data, MANAGER_REQ_VDM_DISCOVER_IDENTITY,
+			  PE_DFP_VDM_Identity_Request);
+		CHECK_CMD(pd_data, MANAGER_REQ_VDM_DISCOVER_SVID,
+			  PE_DFP_VDM_SVIDs_Request);
+		if (usbpd_manager_vdm_request_enabled(pd_data)) {
+			msleep(tDiscoverIdentity);
+			return PE_DFP_VDM_Identity_Request;
+		}
+	}
 #endif
 	return PE_SNK_Ready;
 }

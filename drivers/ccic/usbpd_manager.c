@@ -173,6 +173,9 @@ void usbpd_manager_inform_event(struct usbpd_data *pd_data,
 		usbpd_manager_event_type event)
 {
 	struct usbpd_manager_data *manager = &pd_data->manager;
+#ifdef CONFIG_SOC_EXYNOS7880
+	int power_role = USBPD_SINK;
+#endif
 
 	manager->event = event;
 
@@ -182,6 +185,12 @@ void usbpd_manager_inform_event(struct usbpd_data *pd_data,
 				MANAGER_REQ_VDM_DISCOVER_SVID);
 		break;
 	case MANAGER_DISCOVER_SVID_ACKED:
+#ifdef CONFIG_SOC_EXYNOS7880
+		/* Sink discovery must not start the fixed DisplayPort sequence. */
+		pd_data->phy_ops.get_power_role(pd_data, &power_role);
+		if (power_role == USBPD_SINK)
+			break;
+#endif
 		usbpd_manager_command_to_policy(pd_data->dev,
 				MANAGER_REQ_VDM_DISCOVER_MODE);
 		break;
@@ -517,6 +526,12 @@ void usbpd_init_manager_val(struct usbpd_data *pd_data)
 {
 	struct usbpd_manager_data *manager = &pd_data->manager;
 
+#ifdef CONFIG_SOC_EXYNOS7880
+	/* Do not carry discovery commands across cable or policy resets. */
+	if (manager->cmd >= MANAGER_REQ_VDM_DISCOVER_IDENTITY &&
+	    manager->cmd <= MANAGER_REQ_VDM_DisplayPort_Configure)
+		manager->cmd = 0;
+#endif
 	manager->test_cnt = 0;
 }
 
