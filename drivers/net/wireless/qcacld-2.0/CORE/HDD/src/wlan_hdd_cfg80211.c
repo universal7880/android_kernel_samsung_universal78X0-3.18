@@ -17897,7 +17897,16 @@ int wlan_hdd_cfg80211_set_privacy(hdd_adapter_t *pAdapter,
 
 #ifdef WLAN_FEATURE_11W
     pWextState->roamProfile.MFPEnabled = (req->mfp == NL80211_MFP_REQUIRED);
+    pWextState->roamProfile.MFPRequired = 0;
+    pWextState->roamProfile.MFPCapable = 0;
 #endif
+
+    /* Do not reuse security IEs from a previous connection. */
+    memset(pWextState->WPARSNIE, 0, MAX_WPA_RSN_IE_LEN);
+    pWextState->roamProfile.pWPAReqIE = NULL;
+    pWextState->roamProfile.nWPAReqIELength = 0;
+    pWextState->roamProfile.pRSNReqIE = NULL;
+    pWextState->roamProfile.nRSNReqIELength = 0;
 
     /* Parse WPA/RSN IE, and set the corresponding fields in Roam profile */
     if (req->ie_len)

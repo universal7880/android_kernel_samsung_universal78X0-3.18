@@ -4953,6 +4953,15 @@ int hdd_SetGENIEToCsr( hdd_adapter_t *pAdapter, eCsrAuthType *RSNAuthType)
                                        RSNMfpRequired, RSNMfpCapable);
         pWextState->roamProfile.MFPRequired = RSNMfpRequired;
         pWextState->roamProfile.MFPCapable = RSNMfpCapable;
+
+        /*
+         * Optional PMF may be negotiated through the supplicant's
+         * RSN IE without NL80211_MFP_REQUIRED being set.
+         * Enable PMF processing when the station advertises MFPC.
+         * CSR will check the selected AP's PMF capabilities.
+         */
+        if (RSNMfpCapable)
+            pWextState->roamProfile.MFPEnabled = VOS_TRUE;
 #endif
         hddLog( LOG1,
           FL("CSR AuthType = %d, EncryptionType = %d mcEncryptionType = %d"),
