@@ -185,6 +185,9 @@ void mms_input_event_handler(struct mms_ts_info *info, u8 sz, u8 *buf)
 		} else
 #endif
 		{
+			if (id < 0 || id >= MAX_FINGER_NUM)
+				continue;
+
 			//Report touchscreen event
 			if ((tmp[0] & MIP_EVENT_INPUT_PRESS) == 0) {
 				//Release
