@@ -1085,55 +1085,28 @@ ERROR:
 int mms_fw_update_from_ffu(struct mms_ts_info *info, bool force)
 {
 	const struct firmware *fw;
-	int retires = 3;
+	int retries = 3;
 	int ret;
 
-	tsp_debug_info(true, &info->client->dev, "%s [START]\n", __func__);
-
-	//Disable IRQ
 	mutex_lock(&info->lock);
-	disable_irq(info->client->irq);
+	disable_irq(info->irq);
 	mms_clear_input(info);
 
-	//Get firmware
-	request_firmware(&fw, FFU_FW_PATH, &info->client->dev);
+	ret = request_firmware(&fw, FFU_FW_PATH, &info->client->dev);
+	if (ret)
+		goto out;
 
-	if (!fw) {
-		tsp_debug_err(true, &info->client->dev, "%s [ERROR] request_firmware\n", __func__);
-		goto ERROR;
-	}
-
-	//Update fw
 	do {
 		ret = mms_flash_fw(info, fw->data, fw->size, force, true);
-		if (ret >= fw_err_none) {
+		if (ret >= fw_err_none)
 			break;
-		}
-	} while (--retires);
-
-	if (!retires) {
-		tsp_debug_err(true, &info->client->dev, "%s [ERROR] mms_flash_fw failed\n", __func__);
-		ret = -1;
-	}
+	} while (--retries);
 
 	release_firmware(fw);
-
-	//Enable IRQ
-	enable_irq(info->client->irq);
+out:
+	enable_irq(info->irq);
 	mutex_unlock(&info->lock);
-
-	if (ret < 0) {
-		goto ERROR;
-	}
-
-	tsp_debug_info(true, &info->client->dev, "%s [DONE]\n", __func__);
-	return 0;
-
-ERROR:
-	enable_irq(info->client->irq);
-	mutex_unlock(&info->lock);
-	tsp_debug_err(true, &info->client->dev, "%s [ERROR]\n", __func__);
-	return -1;
+	return ret < 0 ? ret : 0;
 }
 
 static ssize_t mms_sys_fw_update(struct device *dev,
