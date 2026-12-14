@@ -1160,6 +1160,7 @@
 			melfas,max_y = <1920>;
 			melfas,support_lpm = "true";
 			melfas,fw_name = "tsp_melfas/mms449_a7y17.fw";
+			melfas,conservative-auto-fw-update;
 		};
 	};
 

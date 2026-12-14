@@ -418,6 +418,7 @@ enum fw_update_errno{
 	fw_err_download = -1,
 	fw_err_none = 0,
 	fw_err_uptodate = 1,
+	fw_err_preserved = 2,
 };
 
 /**

@@ -92,9 +92,11 @@ ERROR:
 /**
  * Command : Erase Page
  */
-static int mms_isc_erase_page(struct mms_ts_info *info, int offset)
+static int mms_isc_erase_page(struct mms_ts_info *info, int offset,
+			      bool *xfer_failed)
 {
-	u8 write_buf[6] =ISC_CMD_ERASE_PAGE;
+	u8 write_buf[6] = ISC_CMD_ERASE_PAGE;
+	int ret;
 
 	struct i2c_msg msg[1] = {
 		{
@@ -109,8 +111,12 @@ static int mms_isc_erase_page(struct mms_ts_info *info, int offset)
 
 	write_buf[4] = (u8)(((offset)>>8) & 0xFF);
 	write_buf[5] = (u8)(((offset)>>0) & 0xFF);
-	if (i2c_transfer(info->client->adapter, msg, ARRAY_SIZE(msg)) != ARRAY_SIZE(msg)) {
-		tsp_debug_err(true, &info->client->dev, "%s [ERROR] i2c_transfer\n", __func__);
+	*xfer_failed = false;
+	ret = i2c_transfer(info->client->adapter, msg, ARRAY_SIZE(msg));
+	if (ret != ARRAY_SIZE(msg)) {
+		*xfer_failed = true;
+		dev_err(&info->client->dev,
+			"Firmware erase transfer failed: %d\n", ret);
 		goto ERROR;
 	}
 
@@ -224,6 +230,30 @@ ERROR:
 	return -1;
 }
 
+/*
+ * Read the firmware checksums without modifying flash.
+ */
+static int mms_read_fw_checksum(struct mms_ts_info *info, u8 *checksum)
+{
+	u8 cmd[] = {
+		MIP_R0_INFO,
+		MIP_R1_INFO_CHECKSUM_PRECALC
+	};
+
+	if (mms_i2c_read(info, cmd, sizeof(cmd), checksum, 4))
+		return -EIO;
+
+	if (checksum[0] != checksum[2] ||
+	    checksum[1] != checksum[3])
+		return -EIO;
+
+	if ((!checksum[0] && !checksum[1]) ||
+	    (checksum[0] == 0xff && checksum[1] == 0xff))
+		return -EIO;
+
+	return 0;
+}
+
 /**
  * Flash chip firmware (main function)
  */
@@ -248,6 +278,13 @@ int mms_flash_fw(struct mms_ts_info *info, const u8 *fw_data,
 
 	u16 ver_chip[MMS_FW_MAX_SECT_NUM];
 	u16 ver_file[MMS_FW_MAX_SECT_NUM];
+
+	bool conservative_auto = info->init && !force &&
+		of_property_read_bool(client->dev.of_node,
+				      "melfas,conservative-auto-fw-update");
+	bool erase_xfer_failed = false;
+	u16 ver_after[MMS_FW_MAX_SECT_NUM];
+	u8 checksum_before[4], checksum_after[4];
 
 	int offsetStart = 0;
 	tsp_debug_dbg(true, &client->dev, "%s [START]\n", __func__);
@@ -355,6 +392,42 @@ int mms_flash_fw(struct mms_ts_info *info, const u8 *fw_data,
 		goto EXIT;
 	}
 
+	/*
+	 * Do not automatically migrate between firmware core versions
+	 * or overwrite newer firmware sections on conservative boards.
+	 */
+	if (conservative_auto) {
+		if (fw_hdr->section_num != MMS_FW_MAX_SECT_NUM ||
+		    ver_chip[1] != ver_file[1] ||
+		    !ver_chip[1] || ver_chip[1] == 0xffff ||
+		    ver_chip[1] == 0xeeee) {
+			dev_info(&client->dev,
+				 "Preserving firmware: incompatible core version\n");
+			nRet = fw_err_preserved;
+			goto EXIT;
+		}
+
+		for (i = 0; i < fw_hdr->section_num; i++) {
+			if (img[i].type != i ||
+			    ver_chip[i] > ver_file[i])
+				break;
+		}
+
+		if (i != fw_hdr->section_num) {
+			dev_info(&client->dev,
+				 "Preserving firmware: incompatible section layout or downgrade\n");
+			nRet = fw_err_preserved;
+			goto EXIT;
+		}
+
+		if (mms_read_fw_checksum(info, checksum_before)) {
+			dev_warn(&client->dev,
+				 "Preserving firmware: cannot validate existing checksum\n");
+			nRet = fw_err_preserved;
+			goto EXIT;
+		}
+	}
+
 	if (section) {
 		for (i = 0; i < fw_hdr->section_num; i++) {
 			if (update_flags[i]) {
@@ -387,12 +460,35 @@ int mms_flash_fw(struct mms_ts_info *info, const u8 *fw_data,
 				__func__, offsetStart);
 	retires = 3;
 	while (retires--) {
-		nRet = mms_isc_erase_page(info, offsetStart);
+		nRet = mms_isc_erase_page(info, offsetStart,
+					   &erase_xfer_failed);
 		if (!nRet || (info->init && !force))
 			break;
 	}
 	if (nRet) {
-		tsp_debug_err(true, &client->dev, "%s [ERROR] clear first page failed\n", __func__);
+		tsp_debug_err(true, &client->dev,
+			      "%s [ERROR] clear first page failed\n",
+			      __func__);
+
+		/*
+		 * A failed transfer does not prove that flash is intact.
+		 * Only recover if the running firmware can be validated
+		 * again after a controller reset.
+		 */
+		if (conservative_auto && erase_xfer_failed &&
+		    !mms_reboot(info) &&
+		    mms_get_ready_status(info) == MIP_CTRL_STATUS_READY &&
+		    !mms_get_fw_version_u16(info, ver_after) &&
+		    !memcmp(ver_chip, ver_after, sizeof(ver_chip)) &&
+		    !mms_read_fw_checksum(info, checksum_after) &&
+		    !memcmp(checksum_before, checksum_after,
+			    sizeof(checksum_before))) {
+			dev_warn(&client->dev,
+				 "Initial erase failed; existing firmware validated\n");
+			nRet = fw_err_preserved;
+			goto DONE;
+		}
+
 		goto ERROR;
 	}
 
