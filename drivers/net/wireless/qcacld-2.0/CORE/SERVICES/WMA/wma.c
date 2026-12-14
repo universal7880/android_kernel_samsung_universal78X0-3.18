@@ -589,8 +589,7 @@ v_VOID_t wma_swap_bytes(v_VOID_t *pv, v_SIZE_t n)
 #endif
 
 static tANI_U8 wma_get_mcs_idx(tANI_U16 maxRate, tANI_U8 rate_flags,
-		tANI_U8 nss,
-		tANI_U8 *mcsRateFlag)
+		tANI_U8 nss)
 {
 	tANI_U8  rateFlag = 0, curIdx = 0;
 	tANI_U16 curRate;
@@ -611,8 +610,6 @@ static tANI_U8 wma_get_mcs_idx(tANI_U16 maxRate, tANI_U8 rate_flags,
 		((nss == 1)? &supported_mcs_rate_nss1 :
 		 &supported_mcs_rate_nss2);
 
-	*mcsRateFlag = rate_flags;
-	*mcsRateFlag &= ~eHAL_TX_RATE_SGI;
 #ifdef WLAN_FEATURE_11AC
 	if (rate_flags &
 			(eHAL_TX_RATE_VHT20 | eHAL_TX_RATE_VHT40 |
@@ -649,7 +646,6 @@ static tANI_U8 wma_get_mcs_idx(tANI_U16 maxRate, tANI_U8 rate_flags,
 					supported_vht_mcs_rate[curIdx].supported_VHT40_rate[rateFlag];
 				if (curRate == maxRate) {
 					found = true;
-					*mcsRateFlag &= ~eHAL_TX_RATE_VHT80;
 					break;
 				}
 			}
@@ -670,7 +666,6 @@ static tANI_U8 wma_get_mcs_idx(tANI_U16 maxRate, tANI_U8 rate_flags,
 					supported_vht_mcs_rate[curIdx].supported_VHT20_rate[rateFlag];
 				if (curRate == maxRate) {
 					found = true;
-					*mcsRateFlag &= ~(eHAL_TX_RATE_VHT80|eHAL_TX_RATE_VHT40);
 					break;
 				}
 			}
@@ -692,7 +687,6 @@ static tANI_U8 wma_get_mcs_idx(tANI_U16 maxRate, tANI_U8 rate_flags,
 				curRate = supported_mcs_rate[curIdx].supported_rate[rateFlag];
 				if (curRate == maxRate) {
 					found = true;
-					*mcsRateFlag = eHAL_TX_RATE_HT40;
 					break;
 				}
 			}
@@ -709,16 +703,11 @@ static tANI_U8 wma_get_mcs_idx(tANI_U16 maxRate, tANI_U8 rate_flags,
 				curRate = supported_mcs_rate[curIdx].supported_rate[rateFlag];
 				if (curRate == maxRate) {
 					found = true;
-					*mcsRateFlag = eHAL_TX_RATE_HT20;
 					break;
 				}
 			}
 		}
 	}
-
-	/*SGI rates are used by firmware only for MCS >= 7*/
-	if (found && (curIdx >= 7))
-		*mcsRateFlag |= eHAL_TX_RATE_SGI;
 
 	return (found ? curIdx : INVALID_MCS_IDX);
 }
@@ -2599,7 +2588,7 @@ static void wma_update_peer_stats(tp_wma_handle wma, wmi_peer_stats *peer_stats)
 	tAniGetPEStatsRsp *stats_rsp_params;
 	tCsrGlobalClassAStatsInfo *classa_stats = NULL;
 	struct wma_txrx_node *node;
-	tANI_U8 *stats_buf, vdev_id, macaddr[IEEE80211_ADDR_LEN], mcsRateFlags;
+	tANI_U8 *stats_buf, vdev_id, macaddr[IEEE80211_ADDR_LEN];
 	tANI_U32 temp_mask;
 
 	WMI_MAC_ADDR_TO_CHAR_ARRAY(&peer_stats->peer_macaddr, &macaddr[0]);
@@ -2626,6 +2615,7 @@ static void wma_update_peer_stats(tp_wma_handle wma, wmi_peer_stats *peer_stats)
 					peer_stats->peer_tx_rate/500;
 			}
 
+			classa_stats->tx_rate_kbps = peer_stats->peer_tx_rate;
 			classa_stats->rx_rate_kbps = peer_stats->peer_rx_rate;
 
 			/*
@@ -2644,19 +2634,10 @@ static void wma_update_peer_stats(tp_wma_handle wma, wmi_peer_stats *peer_stats)
 			classa_stats->tx_rate_flags = node->rate_flags;
                         if (!(node->rate_flags & eHAL_TX_RATE_LEGACY)) {
 				classa_stats->mcs_index =
-					wma_get_mcs_idx((peer_stats->peer_tx_rate/100),
-							node->rate_flags,
-							node->nss,
-							&mcsRateFlags);
-				/* rx_frag_cnt and promiscuous_rx_frag_cnt
-				 * parameter is currently not used. lets use the
-				 * same parameter to hold the nss value and mcs
-				 * rate flags */
+					wma_get_mcs_idx(peer_stats->peer_tx_rate / 100,
+							node->rate_flags, node->nss);
+				/* The host uses this otherwise unused field for NSS. */
 				classa_stats->rx_frag_cnt = node->nss;
-				classa_stats->promiscuous_rx_frag_cnt = mcsRateFlags;
-				WMA_LOGD("Computed mcs_idx:%d mcs_rate_flags:%d",
-						classa_stats->mcs_index,
-						mcsRateFlags);
 			}
 			/* FW returns tx power in intervals of 0.5 dBm
 			   Convert it back to intervals of 1 dBm */

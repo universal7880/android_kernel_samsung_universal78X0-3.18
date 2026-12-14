@@ -19197,11 +19197,6 @@ static int __wlan_hdd_cfg80211_get_station(struct wiphy *wiphy,
     if (!(rate_flags & eHAL_TX_RATE_LEGACY)) {
         nss = pAdapter->hdd_stats.ClassA_stat.rx_frag_cnt;
 
-        if (eHDD_LINK_SPEED_REPORT_ACTUAL == pCfg->reportMaxLinkSpeed) {
-            /* Get current rate flags if report actual */
-            rate_flags = pAdapter->hdd_stats.ClassA_stat.promiscuous_rx_frag_cnt;
-        }
-
         if (pAdapter->hdd_stats.ClassA_stat.mcs_index == INVALID_MCS_IDX) {
             rate_flags = eHAL_TX_RATE_LEGACY;
             pAdapter->hdd_stats.ClassA_stat.mcs_index = 0;
@@ -19519,56 +19514,19 @@ static int __wlan_hdd_cfg80211_get_station(struct wiphy *wiphy,
                     sinfo->txrate.flags );
 #endif //LINKSPEED_DEBUG_ENABLED
         }
+        sinfo->filled |= STATION_INFO_TX_BITRATE;
     }
     else
     {
-        // report current rate instead of max rate
+        /* Publish the firmware bitrate without inferring PHY parameters. */
+        u32 tx_rate = DIV_ROUND_CLOSEST_ULL(
+                pAdapter->hdd_stats.ClassA_stat.tx_rate_kbps, 100);
 
-        if (rate_flags & eHAL_TX_RATE_LEGACY)
-        {
-            //provide to the UI in units of 100kbps
-            sinfo->txrate.legacy = myRate;
-#ifdef LINKSPEED_DEBUG_ENABLED
-            pr_info("Reporting actual legacy rate %d\n", sinfo->txrate.legacy);
-#endif //LINKSPEED_DEBUG_ENABLED
-        }
-        else
-        {
-            //must be MCS
-            sinfo->txrate.mcs = pAdapter->hdd_stats.ClassA_stat.mcs_index;
-#ifdef WLAN_FEATURE_11AC
-            sinfo->txrate.nss = nss;
-            sinfo->txrate.flags |= RATE_INFO_FLAGS_VHT_MCS;
-            if (rate_flags & eHAL_TX_RATE_VHT80)
-            {
-                sinfo->txrate.flags |= RATE_INFO_FLAGS_80_MHZ_WIDTH;
-            }
-            else if (rate_flags & eHAL_TX_RATE_VHT40)
-            {
-                sinfo->txrate.flags |= RATE_INFO_FLAGS_40_MHZ_WIDTH;
-            }
-#endif /* WLAN_FEATURE_11AC */
-            if (rate_flags & (eHAL_TX_RATE_HT20 | eHAL_TX_RATE_HT40))
-            {
-                sinfo->txrate.flags |= RATE_INFO_FLAGS_MCS;
-                if (rate_flags & eHAL_TX_RATE_HT40)
-                {
-                    sinfo->txrate.flags |= RATE_INFO_FLAGS_40_MHZ_WIDTH;
-                }
-            }
-            if (rate_flags & eHAL_TX_RATE_SGI)
-            {
-                sinfo->txrate.flags |= RATE_INFO_FLAGS_MCS;
-                sinfo->txrate.flags |= RATE_INFO_FLAGS_SHORT_GI;
-            }
-#ifdef LINKSPEED_DEBUG_ENABLED
-            pr_info("Reporting actual MCS rate %d flags %x\n",
-                    sinfo->txrate.mcs,
-                    sinfo->txrate.flags );
-#endif //LINKSPEED_DEBUG_ENABLED
+        if (tx_rate && tx_rate <= 0xffff) {
+            sinfo->txrate.legacy = tx_rate;
+            sinfo->filled |= STATION_INFO_TX_BITRATE;
         }
     }
-    sinfo->filled |= STATION_INFO_TX_BITRATE;
 
     /* Firmware reports RX bitrate in kbps. cfg80211 uses 100 kbps units. */
     rx_rate = pAdapter->hdd_stats.ClassA_stat.rx_rate_kbps / 100;

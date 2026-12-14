@@ -1477,6 +1477,7 @@ typedef struct tagCsrGlobalClassAStatsInfo
    //to defferentiate between HT20 and HT40 rates;short and long guard interval
    tANI_U32  tx_rate_flags;
    tANI_U32  rx_rate_kbps;
+   tANI_U32  tx_rate_kbps;
 
 }tCsrGlobalClassAStatsInfo;
 
