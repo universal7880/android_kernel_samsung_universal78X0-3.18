@@ -2627,6 +2627,20 @@ static void wma_update_peer_stats(tp_wma_handle wma, wmi_peer_stats *peer_stats)
 			}
 
 			classa_stats->rx_rate_kbps = peer_stats->peer_rx_rate;
+
+			/*
+			 * A single-stream target without 160 MHz support
+			 * cannot exceed 433.3 Mbps (VHT80 MCS9 SGI).
+			 * Some firmware versions report impossible RX
+			 * rates. Discard them rather than exposing bogus
+			 * link speeds to cfg80211.
+			 */
+			if (wma->num_rf_chains == 1 &&
+			    !(wma->vht_cap_info &
+			      (WMI_VHT_CAP_CH_WIDTH_160MHZ |
+			       WMI_VHT_CAP_CH_WIDTH_80P80_160MHZ)) &&
+			    classa_stats->rx_rate_kbps >= 433400)
+				classa_stats->rx_rate_kbps = 0;
 			classa_stats->tx_rate_flags = node->rate_flags;
                         if (!(node->rate_flags & eHAL_TX_RATE_LEGACY)) {
 				classa_stats->mcs_index =
