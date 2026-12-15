@@ -471,6 +471,8 @@ struct ssp_data {
 	int iLibraryLength;
 	int aiCheckStatus[SENSOR_TYPE_MAX];
 
+	atomic_t received_sensor_data;
+	unsigned int healthy_periods;
 	unsigned int cnt_com_fail;
 	unsigned int cnt_reset;
 	unsigned int cnt_timeout;
