@@ -240,7 +240,7 @@ static ssize_t gyro_selftest_show(struct device *dev,
 		chTempBuf[7], chTempBuf[8], chTempBuf[9], chTempBuf[10],
 		chTempBuf[11], chTempBuf[12]);
 
-	data->cnt_timeout = 0;
+	atomic_set(&data->cnt_timeout, 0);
 
 	/* 1: X axis fail, 2: X axis fail, 4: X axis fail, 8: Bist fail*/
 	selftest = chTempBuf[0];

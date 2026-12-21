@@ -93,6 +93,8 @@ static void initialize_variable(struct ssp_data *data)
 	data->first_gyro_cal = true;
 	data->is_reset_from_kernel = false;
 	data->is_reset_started = false;
+	atomic_set(&data->received_sensor_data, 0);
+	atomic_set(&data->cnt_timeout, 0);
 
 #if 0
 	if (sec_debug_get_debug_level() > 0) {
@@ -472,7 +474,7 @@ static int ssp_suspend(struct device *dev)
 
 	ssp_infof();
 	data->uLastResumeState = MSG2SSP_AP_STATUS_SUSPEND;
-	disable_debug_timer(data);
+	pause_debug_timer(data);
 
 	if (SUCCESS != ssp_send_cmd(data, MSG2SSP_AP_STATUS_SUSPEND, 0))
 		ssp_errf("MSG2SSP_AP_STATUS_SUSPEND failed");

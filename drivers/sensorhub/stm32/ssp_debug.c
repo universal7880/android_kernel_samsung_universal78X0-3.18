@@ -400,15 +400,18 @@ static void recovery_mcu(struct ssp_data *data)
 {
 	if (data->cnt_com_fail < LIMIT_RESET_CNT) {
 		ssp_infof("- cnt_timeout(%u), pending(%u)",
-			data->cnt_timeout, !list_empty(&data->pending_list));
+			atomic_read(&data->cnt_timeout),
+				!list_empty(&data->pending_list));
 		data->cnt_com_fail++;
 		data->is_reset_from_kernel = true;
 		reset_mcu(data);
 	} else {
+		ssp_errf("Disabling SSP after %u failed recoveries",
+			 data->cnt_com_fail);
 		ssp_enable(data, false);
 	}
 
-	data->cnt_timeout = 0;
+	atomic_set(&data->cnt_timeout, 0);
 }
 
 /*
@@ -445,16 +448,19 @@ static void debug_work_func(struct work_struct *work)
 {
 	unsigned int type;
 	struct ssp_data *data = container_of(work, struct ssp_data, work_debug);
+	bool received_sensor_data = atomic_xchg(&data->received_sensor_data, 0);
+	unsigned int timeouts = atomic_read(&data->cnt_timeout);
 
 	ssp_infof("(%u) - Sensor state: 0x%llx, RC: %u, CC: %u DC: %u TC: %u",
 		data->cnt_irq, data->uSensorState,
 		data->cnt_reset, data->cnt_com_fail, data->cnt_dump,
-		data->cnt_timeout);
+		timeouts);
 
 	switch (data->fw_dl_state) {
 	case FW_DL_STATE_FAIL:
 	case FW_DL_STATE_DOWNLOADING:
 	case FW_DL_STATE_SYNC:
+		data->healthy_periods = 0;
 		ssp_infof("firmware downloading state = %d",
 				data->fw_dl_state);
 		return;
@@ -465,12 +471,33 @@ static void debug_work_func(struct work_struct *work)
 			|| data->batch_max_latency[type])
 			print_sensordata(data, type);
 
+	/* A previous isolated timeout must not prevent later recovery. */
+	if ((data->cnt_com_fail || timeouts) && received_sensor_data &&
+	    timeouts <= LIMIT_TIMEOUT_CNT &&
+	    (!timeouts || timeouts == data->previous_timeouts) &&
+	    !data->is_ssp_shutdown && data->uSensorState) {
+		if (++data->healthy_periods == 2) {
+			/* Retain concurrent timeout reports. */
+			if (atomic_cmpxchg(&data->cnt_timeout, timeouts, 0) ==
+			    timeouts) {
+				data->cnt_com_fail = 0;
+				timeouts = 0;
+			}
+			data->healthy_periods = 0;
+		}
+	} else {
+		data->healthy_periods = 0;
+	}
+
 	if (((atomic64_read(&data->aSensorEnable) & (1ULL << SENSOR_TYPE_ACCELEROMETER))
 		&& (data->batch_max_latency[SENSOR_TYPE_ACCELEROMETER] == 0)
-		&& (data->cnt_irq == 0) && (data->cnt_timeout > 0))
-		|| (data->cnt_timeout > LIMIT_TIMEOUT_CNT))
+		&& (data->cnt_irq == 0) && (timeouts > 0))
+		|| (timeouts > LIMIT_TIMEOUT_CNT)) {
 		recovery_mcu(data);
+		timeouts = 0;
+	}
 
+	data->previous_timeouts = timeouts;
 	data->cnt_irq = 0;
 
 	if(data->first_gyro_cal == true)
@@ -500,10 +527,19 @@ void enable_debug_timer(struct ssp_data *data)
 		round_jiffies_up(jiffies + SSP_DEBUG_TIMER_SEC));
 }
 
-void disable_debug_timer(struct ssp_data *data)
+void pause_debug_timer(struct ssp_data *data)
 {
 	del_timer_sync(&data->debug_timer);
 	cancel_work_sync(&data->work_debug);
+	/* Discard the partial interval, but keep completed watchdog checks. */
+	atomic_set(&data->received_sensor_data, 0);
+}
+
+void disable_debug_timer(struct ssp_data *data)
+{
+	pause_debug_timer(data);
+	data->healthy_periods = 0;
+	data->previous_timeouts = 0;
 }
 
 int initialize_debug_timer(struct ssp_data *data)

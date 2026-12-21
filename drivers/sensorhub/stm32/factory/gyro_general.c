@@ -352,7 +352,7 @@ static ssize_t k6ds3tr_gyro_selftest(char *buf, struct ssp_data *data)
 		goto exit;
 	}
 
-	data->cnt_timeout = 0;
+	atomic_set(&data->cnt_timeout, 0);
 
 	pr_err("[SSP]%d %d %d %d %d %d %d %d %d %d %d %d\n", chTempBuf[0],
 		chTempBuf[1], chTempBuf[2], chTempBuf[3], chTempBuf[4],
@@ -631,7 +631,7 @@ ssize_t mpu6500_gyro_selftest(char *buf, struct ssp_data *data)
 		goto exit;
 	}
 
-	data->cnt_timeout = 0;
+	atomic_set(&data->cnt_timeout, 0);
 	pr_err("[SSP]%d %d %d %d %d %d %d %d %d %d %d %d",
 		chTempBuf[0], chTempBuf[1], chTempBuf[2], chTempBuf[3],
 		chTempBuf[4], chTempBuf[5], chTempBuf[6], chTempBuf[7],
@@ -874,7 +874,7 @@ ssize_t bmi168_gyro_selftest(char *buf, struct ssp_data *data)
 		chTempBuf[7], chTempBuf[8], chTempBuf[9], chTempBuf[10],
 		chTempBuf[11], chTempBuf[12]);
 
-	data->cnt_timeout = 0;
+	atomic_set(&data->cnt_timeout, 0);
 
 	/* 1: X axis fail, 2: X axis fail, 4: X axis fail, 8: Bist fail*/
 	selftest = chTempBuf[0];

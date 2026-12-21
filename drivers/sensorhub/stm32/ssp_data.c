@@ -110,7 +110,7 @@ void refresh_task(struct work_struct *work)
 			ssp_send_cmd(data, data->uLastAPState, 0);
 		if (data->uLastResumeState != 0)
 			ssp_send_cmd(data, data->uLastResumeState, 0);
-		data->cnt_timeout = 0;
+		atomic_set(&data->cnt_timeout, 0);
 	} else
 		data->uSensorState = 0;
 
@@ -139,6 +139,7 @@ int parse_dataframe(struct ssp_data *data, char *dataframe, int frame_len)
 	int type, index;
 	u16 length = 0;
 	s16 caldata[3] = {0, };
+	bool received_sensor_data = false;
 
 	if (data->is_ssp_shutdown) {
 		ssp_infof("ssp shutdown, do not parse");
@@ -174,6 +175,8 @@ int parse_dataframe(struct ssp_data *data, char *dataframe, int frame_len)
 
 			if (batch_event_count > 0)
 				ssp_errf("batch count error (%d)", batch_event_count);
+			else if (length)
+				received_sensor_data = true;
 
 			data->is_data_reported[type] = true;
 			break;
@@ -227,6 +230,9 @@ int parse_dataframe(struct ssp_data *data, char *dataframe, int frame_len)
 			break;
 		}
 	}
+
+	if (received_sensor_data)
+		atomic_set(&data->received_sensor_data, 1);
 
 	return SUCCESS;
 }

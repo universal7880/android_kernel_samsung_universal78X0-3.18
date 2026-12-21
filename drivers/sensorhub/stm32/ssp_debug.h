@@ -39,6 +39,7 @@ int print_mcu_debug(char *pchRcvDataFrame, int *pDataIdx,
 void reset_mcu(struct ssp_data *data);
 void sync_sensor_state(struct ssp_data *data);
 void enable_debug_timer(struct ssp_data *data);
+void pause_debug_timer(struct ssp_data *data);
 void disable_debug_timer(struct ssp_data *data);
 int initialize_debug_timer(struct ssp_data *data);
 int debug_crash_dump(struct ssp_data *data, char *pchRcvDataFrame, int iLength);

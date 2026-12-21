@@ -82,7 +82,8 @@ exit:
 		ssp_errf("ssp down");
 
 	if (status == -1) {
-		data->cnt_timeout += ssp_down ? 0 : 1;
+		if (!ssp_down)
+			atomic_inc(&data->cnt_timeout);
 		clean_msg(msg);
 		return status;
 	}
@@ -103,8 +104,8 @@ exit:
 
 		if (status != 1)
 			msg->dead = true;
-		if (status == -2)
-			data->cnt_timeout += ssp_down ? 0 : 1;
+		if (status == -2 && !ssp_down)
+			atomic_inc(&data->cnt_timeout);
 	}
 	mutex_unlock(&data->pending_mutex);
 
