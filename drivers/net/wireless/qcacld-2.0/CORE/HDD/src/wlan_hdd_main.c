@@ -8537,7 +8537,11 @@ static int __hdd_stop(struct net_device *dev)
    status = hdd_get_front_adapter ( pHddCtx, &pAdapterNode );
    while ( (NULL != pAdapterNode) && (VOS_STATUS_SUCCESS == status) )
    {
-      if (test_bit(DEVICE_IFACE_OPENED, &pAdapterNode->pAdapter->event_flags))
+      unsigned long *flags = &pAdapterNode->pAdapter->event_flags;
+
+      /* Hostapd tracks a running SAP or GO by its BSS, not ndo_open. */
+      if (test_bit(DEVICE_IFACE_OPENED, flags) ||
+          test_bit(SOFTAP_BSS_STARTED, flags))
       {
          hddLog(VOS_TRACE_LEVEL_INFO, "%s: Still other ifaces are up cannot "
                 "put device to sleep", __func__);
