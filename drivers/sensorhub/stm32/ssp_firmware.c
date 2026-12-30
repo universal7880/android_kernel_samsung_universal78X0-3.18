@@ -13,6 +13,8 @@
  *
  */
 
+#include <linux/vmalloc.h>
+
 #include "ssp_firmware.h"
 
 struct stm32fwu_spi_cmd {
@@ -296,101 +298,42 @@ static int fw_write_stm(struct spi_device *spi, u32 fw_addr,
 	return -ETIME;
 }
 
-static int load_ums_fw_bootmode(struct spi_device *spi, const char *pFn)
+/* The STM32F410TB has 128 KiB of flash. */
+#define SSP_MAX_FW_SIZE (128 * 1024)
+
+static int read_ums_firmware(u8 **image, size_t *size)
 {
-	const u8 *buff = NULL;
-	char fw_path[BL_UMS_FW_PATH+1];
-	unsigned int uFSize = 0, uNRead = 0;
-	unsigned int uPos = 0;
-	int ret = SUCCESS;
-	int remaining;
-	int block = STM_MAX_XFER_SIZE;
-	unsigned int fw_addr = STM_APP_ADDR;
-	int retry_count = 0;
-	int err_count = 0;
-	int count = 0;
-	struct file *fp = NULL;
-	mm_segment_t old_fs = get_fs();
+	char path[BL_UMS_FW_PATH + 1];
+	struct file *fp;
+	loff_t length;
+	int ret;
 
-	ssp_info("ssp_load_ums_fw start!!");
+	snprintf(path, sizeof(path), "/sdcard/ssp/%s", BL_UMS_FW_NAME);
+	fp = filp_open(path, O_RDONLY, 0);
+	if (IS_ERR(fp))
+		return PTR_ERR(fp);
 
-	old_fs = get_fs();
-	set_fs(get_ds());
-
-	snprintf(fw_path, BL_UMS_FW_PATH, "/sdcard/ssp/%s", pFn);
-
-	fp = filp_open(fw_path, O_RDONLY, 0);
-	if (IS_ERR(fp)) {
-		ret = ERROR;
-		ssp_err("file %s open error", fw_path);
-		goto err_open;
+	length = i_size_read(file_inode(fp));
+	if (length <= 0 || length > SSP_MAX_FW_SIZE) {
+		ret = -EINVAL;
+		goto close;
 	}
 
-	uFSize = (unsigned int)fp->f_path.dentry->d_inode->i_size;
-	ssp_info("ssp_load_ums firmware size: %u", uFSize);
-
-	buff = kzalloc((size_t)STM_MAX_XFER_SIZE, GFP_KERNEL);
-	if (!buff) {
-		ret = ERROR;
-		ssp_err("fail to alloc buffer for fw");
-		goto err_alloc;
+	*image = vmalloc(length);
+	if (!*image) {
+		ret = -ENOMEM;
+		goto close;
 	}
 
-	remaining = uFSize;
-
-	while (remaining > 0) {
-		if (block > remaining)
-			block = remaining;
-
-		uNRead = (unsigned int)vfs_read(fp, (char __user *)buff,
-				(unsigned int)block, &fp->f_pos);
-		if (uNRead != block) {
-			ret = ERROR;
-			ssp_err("fail to read file %s (nread = %u)",
-				fw_path, uNRead);
-			goto err_fw_size;
-		}
-		while (retry_count < 3) {
-			ret = fw_write_stm(spi, fw_addr, block, buff);
-			if (ret < block) {
-				ssp_err("Err writing to addr 0x%08X", fw_addr);
-				if (ret < 0) {
-					ssp_err("Error was %d", ret);
-				} else {
-					ssp_err("Incomplete write of %d bytes",
-						ret);
-					ret = -EIO;
-				}
-				retry_count++;
-				err_count++;
-			} else {
-				retry_count = 0;
-				break;
-			}
-		}
-		if (ret < 0) {
-			ssp_err("Writing MEM failed: %d, retry cont: %d",
-				ret, err_count);
-			goto out;
-		}
-		remaining -= block;
-		uPos += block;
-		fw_addr += block;
-		if (count++ == 50) {
-			ssp_info("Updated %u bytes / %u bytes", uPos, uFSize);
-			count = 0;
-		}
+	ret = kernel_read(fp, 0, (char *)*image, length);
+	if (ret == length) {
+		*size = length;
+		ret = 0;
+	} else if (ret >= 0) {
+		ret = -EIO;
 	}
-
-	ssp_info("Firm up(UMS) success(%d bytes, retry %d)", uPos, err_count);
-out:
-err_fw_size:
-	kfree(buff);
-err_alloc:
+close:
 	filp_close(fp, NULL);
-err_open:
-	set_fs(old_fs);
-
 	return ret;
 }
 
@@ -431,9 +374,8 @@ static int fw_erase_stm(struct spi_device *spi)
 		return -ETIME;
 }
 
-static int load_kernel_fw_bootmode(struct spi_device *spi, const char *pFn)
+static int write_firmware(struct spi_device *spi, const u8 *image, size_t size)
 {
-	const struct firmware *fw = NULL;
 	int remaining;
 	unsigned int uPos = 0;
 	unsigned int fw_addr = STM_APP_ADDR;
@@ -443,21 +385,13 @@ static int load_kernel_fw_bootmode(struct spi_device *spi, const char *pFn)
 	int err_count = 0;
 	int retry_count = 0;
 
-	ssp_info("ssp_load_fw start!!");
-
-	ret = request_firmware(&fw, pFn, &spi->dev);
-	if (ret) {
-		ssp_err("Unable to open firmware %s", pFn);
-		return ret;
-	}
-
-	remaining = fw->size;
+	remaining = size;
 	while (remaining > 0) {
 		if (block > remaining)
 			block = remaining;
 
 		while (retry_count < 3) {
-			ret = fw_write_stm(spi, fw_addr, block, fw->data+uPos);
+			ret = fw_write_stm(spi, fw_addr, block, image + uPos);
 			if (ret < block) {
 				ssp_err("Err writing to addr 0x%08X", fw_addr);
 				if (ret < 0) {
@@ -477,7 +411,7 @@ static int load_kernel_fw_bootmode(struct spi_device *spi, const char *pFn)
 		if (ret < 0) {
 			ssp_err("Writing MEM failed: %d, retry cont: %d",
 				ret, err_count);
-			goto out_load_kernel;
+			return ret;
 		}
 
 		remaining -= block;
@@ -485,7 +419,7 @@ static int load_kernel_fw_bootmode(struct spi_device *spi, const char *pFn)
 		fw_addr += block;
 		if (count++ == 20) {
 			ssp_info("Updated %u bytes / %u bytes", uPos,
-				(unsigned int)fw->size);
+				(unsigned int)size);
 			count = 0;
 		}
 	}
@@ -493,9 +427,7 @@ static int load_kernel_fw_bootmode(struct spi_device *spi, const char *pFn)
 	ssp_info("Firmware download is success(%d bytes, retry %d)",
 		uPos, err_count);
 
-out_load_kernel:
-	release_firmware(fw);
-	return ret;
+	return SUCCESS;
 }
 
 static int change_to_bootmode(struct ssp_data *data)
@@ -550,7 +482,7 @@ void toggle_mcu_reset(struct ssp_data *data)
 	gpio_set_value_cansleep(data->rst, 1);
 }
 
-static int update_mcu_bin(struct ssp_data *data, int iBinType)
+static int update_mcu_bin(struct ssp_data *data, const u8 *image, size_t size)
 {
 	int retry = BLMODE_RETRYCOUNT;
 	int ret = SUCCESS;
@@ -579,20 +511,7 @@ static int update_mcu_bin(struct ssp_data *data, int iBinType)
 		return ret;
 	}
 
-	switch (iBinType) {
-	case KERNEL_BINARY:
-	/* HW request: I2C line is reversed */
-		ret = load_kernel_fw_bootmode(data->spi, BL_FW_NAME);
-		break;
-	case KERNEL_CRASHED_BINARY:
-		ret = load_kernel_fw_bootmode(data->spi, BL_CRASHED_FW_NAME);
-		break;
-	case UMS_BINARY:
-		ret = load_ums_fw_bootmode(data->spi, BL_UMS_FW_NAME);
-		break;
-	default:
-		ssp_err("binary type error!!");
-	}
+	ret = write_firmware(data->spi, image, size);
 
 	/* STM : GO USER ADDR */
 	stm32fwu_spi_send_cmd(data->spi, &cmd);
@@ -608,10 +527,38 @@ static int update_mcu_bin(struct ssp_data *data, int iBinType)
 
 int forced_to_download_binary(struct ssp_data *data, int iBinType)
 {
-	int ret = 0;
+	const struct firmware *fw = NULL;
+	const u8 *image;
+	u8 *ums_image = NULL;
+	size_t size;
+	int ret;
 	int retry = 3;
 
-	ssp_infof("mcu binany update!");
+	/* Keep the complete image available across erase and all retries. */
+	switch (iBinType) {
+	case KERNEL_BINARY:
+	case KERNEL_CRASHED_BINARY:
+		ret = request_firmware(&fw, iBinType == KERNEL_BINARY ?
+				BL_FW_NAME : BL_CRASHED_FW_NAME, &data->spi->dev);
+		if (ret)
+			return ret;
+		image = fw->data;
+		size = fw->size;
+		break;
+	case UMS_BINARY:
+		ret = read_ums_firmware(&ums_image, &size);
+		if (ret)
+			goto out;
+		image = ums_image;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	if (!image || !size || size > SSP_MAX_FW_SIZE) {
+		ret = -EINVAL;
+		goto out;
+	}
 
 	ssp_enable(data, false);
 
@@ -622,7 +569,7 @@ int forced_to_download_binary(struct ssp_data *data, int iBinType)
 		ssp_err("failed to setup spi for ssp_boot");
 	do {
 		ssp_info("%d try", 3 - retry);
-		ret = update_mcu_bin(data, iBinType);
+		ret = update_mcu_bin(data, image, size);
 	} while (retry-- > 0 && ret < 0);
 
 	data->spi->max_speed_hz = NORM_SPI_HZ;
@@ -649,6 +596,8 @@ int forced_to_download_binary(struct ssp_data *data, int iBinType)
 
 	ret = SUCCESS;
 out:
+	release_firmware(fw);
+	vfree(ums_image);
 	return ret;
 }
 
